@@ -5,7 +5,11 @@ use std::{
 };
 
 use gpui::{Focusable, Rems, SharedString, div, prelude::*};
-use gpui_component::{ActiveTheme, StyledExt, input::Input, v_flex};
+use gpui_component::{
+    ActiveTheme, StyledExt,
+    input::{Textarea, TextareaState},
+    v_flex,
+};
 
 use super::*;
 
@@ -14,7 +18,7 @@ const EDITOR_HEIGHT: Rems = Rems(2.875);
 
 pub(super) struct Draft {
     path: PathBuf,
-    input: Entity<InputState>,
+    input: Entity<TextareaState>,
     original: Option<SharedString>,
     message: Option<String>,
     pending: Option<Task<()>>,
@@ -39,8 +43,7 @@ impl Workspace {
         let original = content.as_ref().ok().cloned();
         let message = content.err().map(|error| format!("无法读取笔记 · {error}"));
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .multi_line(true)
+            TextareaState::new(window, cx)
                 .rows(2)
                 .soft_wrap(true)
                 .placeholder("输入笔记")
@@ -189,7 +192,7 @@ impl Workspace {
             self.dismiss_guide(window, cx);
         } else if note_focused {
             self.save_note(window, cx);
-            self.list_focus.focus(window);
+            self.list_focus.focus(window, cx);
         } else if !self.group_selection.is_empty() {
             self.group_selection.clear();
         } else if !self.query.is_empty() {
@@ -199,7 +202,7 @@ impl Workspace {
             self.rebuild(true, cx);
         } else if self.details {
             self.details = false;
-            self.list_focus.focus(window);
+            self.list_focus.focus(window, cx);
         }
         cx.notify();
     }
@@ -218,7 +221,7 @@ impl Workspace {
                 div()
                     .h(EDITOR_HEIGHT)
                     .children(self.notes.get(&entry.path).map(|draft| {
-                        Input::new(&draft.input)
+                        Textarea::new(&draft.input)
                             .appearance(false)
                             .h_full()
                             .pl_0()

@@ -52,7 +52,7 @@ impl Workspace {
         } else {
             Some(id)
         };
-        self.list_focus.focus(window);
+        self.list_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -202,56 +202,58 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok(preview) => window.open_dialog(cx, move |dialog, window, cx| {
-                        let source = source.clone();
-                        let copy = match &preview {
-                            Preview::Text(text, false, _) => Some(text.clone()),
-                            _ => None,
-                        };
-                        let dialog = super::dialogs::dialog_frame(dialog, window)
-                            .title(name.clone())
-                            .w(px(650.))
-                            .child(preview.element(window, cx));
-                        if !matches!(preview, Preview::Text(..)) {
-                            return dialog;
-                        }
-                        dialog.footer(move |_, _, _, _| {
-                            let (copy, source) = (copy.clone(), source.clone());
-                            vec![
-                                super::dialogs::footer_button("copy-full-preview", "复制全文")
-                                    .outline()
-                                    .on_click(move |_, window, cx| {
-                                        if let Some(text) = &copy {
-                                            copy_preview(text.clone(), window, cx);
-                                            return;
-                                        }
-                                        let source = source.clone();
-                                        let task = cx.background_executor().spawn(async move {
-                                            resources::read_full_text(&source)
-                                        });
-                                        window
-                                            .spawn(cx, async move |cx| {
-                                                let result = task.await;
-                                                let _ = cx.update(|window, cx| match result {
-                                                    Ok(Some(text)) => {
-                                                        copy_preview(text, window, cx)
-                                                    }
-                                                    Ok(None) => window.push_notification(
-                                                        "文件已变更，无法复制全文",
-                                                        cx,
-                                                    ),
-                                                    Err(error) => Workspace::notify_error(
-                                                        error.into(),
-                                                        window,
-                                                        cx,
-                                                    ),
-                                                });
-                                            })
-                                            .detach();
-                                    }),
-                            ]
-                        })
-                    }),
+                    Ok(preview) => {
+                        window.open_dialog(cx, move |dialog, window, cx| {
+                            let source = source.clone();
+                            let copy = match &preview {
+                                Preview::Text(text, false, _) => Some(text.clone()),
+                                _ => None,
+                            };
+                            let dialog = super::dialogs::dialog_frame(dialog, window)
+                                .title(name.clone())
+                                .w(px(650.))
+                                .child(preview.element(cx));
+                            if !matches!(preview, Preview::Text(..)) {
+                                return dialog;
+                            }
+                            dialog.footer(h_flex().gap_2p5().justify_end().children({
+                                let (copy, source) = (copy.clone(), source.clone());
+                                vec![
+                                    super::dialogs::footer_button("copy-full-preview", "复制全文")
+                                        .outline()
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(text) = &copy {
+                                                copy_preview(text.clone(), window, cx);
+                                                return;
+                                            }
+                                            let source = source.clone();
+                                            let task = cx.background_executor().spawn(async move {
+                                                resources::read_full_text(&source)
+                                            });
+                                            window
+                                                .spawn(cx, async move |cx| {
+                                                    let result = task.await;
+                                                    let _ = cx.update(|window, cx| match result {
+                                                        Ok(Some(text)) => {
+                                                            copy_preview(text, window, cx)
+                                                        }
+                                                        Ok(None) => window.push_notification(
+                                                            "文件已变更，无法复制全文",
+                                                            cx,
+                                                        ),
+                                                        Err(error) => Workspace::notify_error(
+                                                            error.into(),
+                                                            window,
+                                                            cx,
+                                                        ),
+                                                    });
+                                                })
+                                                .detach();
+                                        }),
+                                ]
+                            }))
+                        });
+                    }
                     Err(error) => Self::notify_error(error, window, cx),
                 }
             });
@@ -273,21 +275,16 @@ enum Preview {
 }
 
 impl Preview {
-    fn element(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn element(&self, cx: &mut App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let mono = cx.theme().mono_font_family.clone();
         let body = v_flex().gap_1();
         match self {
             Self::Text(content, truncated, markdown) => body
                 .child(if *markdown {
-                    gpui_component::text::TextView::markdown(
-                        "resource-markdown",
-                        content.clone(),
-                        window,
-                        cx,
-                    )
-                    .selectable(true)
-                    .into_any_element()
+                    gpui_component::text::TextView::markdown("resource-markdown", content.clone())
+                        .selectable(true)
+                        .into_any_element()
                 } else {
                     div()
                         .font_family(mono)

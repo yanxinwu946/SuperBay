@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use gpui::Keystroke;
+use gpui::{Keystroke, OperatingSystem};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_BACK, VK_DELETE,
     VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
@@ -48,7 +48,7 @@ pub fn from_setting(value: &str) -> Result<Option<Keystroke>> {
     if value.is_empty() {
         return Ok(None);
     }
-    Keystroke::parse(value)
+    Keystroke::parse_with_os(value, OperatingSystem::Windows)
         .map(Some)
         .map_err(|_| anyhow::anyhow!("唤起快捷键格式无效：{value}"))
 }
@@ -107,13 +107,13 @@ fn virtual_key(key: &str) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::{Binding, binding, from_setting};
-    use gpui::Keystroke;
+    use gpui::{Keystroke, OperatingSystem};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
     };
 
     fn parse(source: &str) -> Binding {
-        binding(&Keystroke::parse(source).unwrap()).unwrap()
+        binding(&Keystroke::parse_with_os(source, OperatingSystem::Windows).unwrap()).unwrap()
     }
 
     #[test]

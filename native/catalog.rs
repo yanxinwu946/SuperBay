@@ -612,26 +612,40 @@ pub fn scan_workspace(
     Ok(scanner.catalog)
 }
 
+/// Resolves one directory, memoised: merging only needs the *parent* to be real so
+/// junctions (scoop's `current`, directory links) collapse onto the same target.
+/// Canonicalising every entry individually costs one syscall per file per scan.
+fn canonical_dir<'a>(dir: &'a Path, cache: &'a mut HashMap<PathBuf, PathBuf>) -> &'a Path {
+    if !cache.contains_key(dir) {
+        let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        cache.insert(dir.to_path_buf(), resolved);
+    }
+    cache.get(dir).map(PathBuf::as_path).unwrap_or(dir)
+}
+
 pub fn merge(catalogs: Vec<Catalog>, db: &Path) -> Result<Catalog> {
     let mut catalog = Catalog::default();
     let mut seen = HashSet::new();
     let mut paths = HashSet::new();
+    let mut dirs = HashMap::new();
     let deduplicate = catalogs.len() > 1;
     for mut part in catalogs {
         let offset = catalog.categories.len();
-        part.entries.retain_mut(|entry| {
+        let entries = std::mem::take(&mut part.entries);
+        for mut entry in entries {
             if deduplicate {
                 let path = crate::storage::path_key(&entry.path.to_string_lossy());
-                let target = entry.path.canonicalize().ok();
-                if !paths.insert(path) || target.is_some_and(|target| !seen.insert(target)) {
-                    return false;
+                let parent = entry.path.parent().unwrap_or(Path::new(""));
+                let name = entry.path.file_name().unwrap_or_default();
+                let target = canonical_dir(parent, &mut dirs).join(name);
+                if !paths.insert(path) || !seen.insert(target) {
+                    continue;
                 }
             }
             entry.category += offset;
-            true
-        });
+            catalog.entries.push(entry);
+        }
         catalog.categories.append(&mut part.categories);
-        catalog.entries.append(&mut part.entries);
     }
     let mut metadata = Store::shared(db)?.metadata()?;
     for entry in &mut catalog.entries {

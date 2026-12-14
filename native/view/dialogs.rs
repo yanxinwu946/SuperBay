@@ -40,7 +40,7 @@ impl ConfirmDialog for Dialog {
         let confirm = Rc::new(confirm);
         let keyboard_confirm = confirm.clone();
         self.on_ok(move |event, window, cx| keyboard_confirm(event, window, cx))
-            .footer(move |_, _, _, _| {
+            .footer(h_flex().gap_2p5().justify_end().children({
                 let confirm = confirm.clone();
                 vec![
                     footer_button("dialog-cancel", "取消")
@@ -54,7 +54,7 @@ impl ConfirmDialog for Dialog {
                         },
                     ),
                 ]
-            })
+            }))
     }
 }
 
@@ -99,7 +99,7 @@ impl Workspace {
                                 }),
                         ),
                 )
-                .footer(move |_, _, _window, _cx| {
+                .footer(h_flex().gap_2p5().justify_end().children({
                     let view_tray = view_tray.clone();
                     let view_quit = view_quit.clone();
                     let remember_tray = remember.clone();
@@ -133,7 +133,7 @@ impl Workspace {
                                 });
                             }),
                     ]
-                })
+                }))
         });
     }
 

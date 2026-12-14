@@ -11,6 +11,18 @@ use std::{
 };
 
 use crate::catalog::Metadata;
+use crate::scoop::{
+    CachedSize, SizeRow,
+    index::{CachedBucket, CachedManifest, Manifest},
+};
+
+/// 当前 Unix 秒：体积缓存用它判断「这条统计有多旧」。
+fn unix_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowPlacement {
@@ -457,20 +469,33 @@ impl Store {
         // WAL avoids blocking readers while a launch record is written, and
         // NORMAL keeps those small UI writes from forcing an fsync each time.
         connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
-        let version: usize =
+        let version: i64 =
             connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version < MIGRATIONS.len() {
-            let transaction =
-                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let version: usize =
-                transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            for (version, sql) in MIGRATIONS.iter().enumerate().skip(version) {
-                transaction.execute_batch(sql)?;
-                transaction.pragma_update(None, "user_version", version + 1)?;
-            }
-            transaction.commit()?;
+        if version != SCHEMA_VERSION {
+            Self::rebuild(&mut connection, path, version)?;
         }
         Ok(connection)
+    }
+
+    /// 结构对不上就整库重建：不写迁移，也不读旧列。旧库先备份成 `data.db.bak`，
+    /// 免得一次结构改动把收藏与笔记直接抹掉。
+    fn rebuild(connection: &mut Connection, path: &Path, from: i64) -> Result<()> {
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        transaction.execute_batch(
+            "DROP TABLE IF EXISTS meta;
+             DROP TABLE IF EXISTS stats;
+             DROP TABLE IF EXISTS scoop_manifest;
+             DROP TABLE IF EXISTS scoop_size;
+             DROP TABLE IF EXISTS scoop_bucket;",
+        )?;
+        transaction.execute_batch(SCHEMA)?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
+        if from > 0 {
+            let _ = fs::copy(path, path.with_extension("db.bak"));
+        }
+        Ok(())
     }
 
     fn connection(&self) -> MutexGuard<'_, Connection> {
@@ -565,6 +590,143 @@ impl Store {
              command=excluded.command, shell_type=excluded.shell_type, admin=excluded.admin",
             params![path.to_string_lossy(), tags, serde_json::to_string(aliases)?, command, shell, admin],
         )?;
+        Ok(())
+    }
+
+    /// 全部清单缓存行，按清单绝对路径索引。
+    pub fn scoop_manifests(&self) -> Result<HashMap<String, CachedManifest>> {
+        let connection = self.connection();
+        let mut statement = connection.prepare(
+            "SELECT path,size,mtime,name,version,bucket,summary FROM scoop_manifest",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let size: i64 = row.get(1)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    size.max(0) as u64,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ),
+            ))
+        })?;
+        let mut cached = HashMap::new();
+        for row in rows {
+            let (path, entry) = row?;
+            cached.insert(path, entry);
+        }
+        Ok(cached)
+    }
+
+    /// 整表替换清单缓存：只在本次扫描出现未命中时才调用，没变化就不写库。
+    pub fn replace_scoop_manifests(&self, manifests: &[Manifest]) -> Result<()> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        transaction.execute("DELETE FROM scoop_manifest", [])?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT OR REPLACE INTO scoop_manifest(path,size,mtime,name,version,bucket,summary)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            )?;
+            for manifest in manifests {
+                statement.execute(params![
+                    manifest.path,
+                    manifest.size as i64,
+                    manifest.mtime,
+                    manifest.name,
+                    manifest.version,
+                    manifest.bucket,
+                    manifest.summary,
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// 全部体积缓存行，按版本目录绝对路径索引。
+    pub fn scoop_sizes(&self) -> Result<HashMap<String, CachedSize>> {
+        let connection = self.connection();
+        let mut statement =
+            connection.prepare("SELECT path,stamp,bytes,measured_at FROM scoop_size")?;
+        let rows = statement.query_map([], |row| {
+            let bytes: i64 = row.get(2)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get(1)?, bytes.max(0) as u64, row.get(3)?),
+            ))
+        })?;
+        let mut cached = HashMap::new();
+        for row in rows {
+            let (path, entry) = row?;
+            cached.insert(path, entry);
+        }
+        Ok(cached)
+    }
+
+    /// 整表替换体积缓存：行数等于已安装版本数，写一次不过几十行。
+    pub fn replace_scoop_sizes(&self, rows: &[SizeRow]) -> Result<()> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        transaction.execute("DELETE FROM scoop_size", [])?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT OR REPLACE INTO scoop_size(path,stamp,bytes,measured_at)
+                 VALUES(?1,?2,?3,?4)",
+            )?;
+            let measured_at = unix_seconds();
+            for row in rows {
+                statement.execute(params![
+                    row.path,
+                    row.stamp,
+                    row.bytes as i64,
+                    measured_at
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// 全部来源目录指纹，按 `buckets/<名字>/bucket` 目录路径索引。
+    pub fn scoop_buckets(&self) -> Result<HashMap<String, CachedBucket>> {
+        let connection = self.connection();
+        let mut statement =
+            connection.prepare("SELECT path,stamp,rows,measured_at FROM scoop_bucket")?;
+        let rows = statement.query_map([], |row| {
+            let count: i64 = row.get(2)?;
+            Ok((
+                row.get::<_, String>(0)?,
+                (row.get(1)?, count.max(0) as usize, row.get(3)?),
+            ))
+        })?;
+        let mut cached = HashMap::new();
+        for row in rows {
+            let (path, entry) = row?;
+            cached.insert(path, entry);
+        }
+        Ok(cached)
+    }
+
+    /// 整表替换来源指纹：最多七八行，全量重扫时顺手刷新。
+    pub fn replace_scoop_buckets(&self, stamps: &[(String, i64, usize)]) -> Result<()> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction()?;
+        transaction.execute("DELETE FROM scoop_bucket", [])?;
+        {
+            let mut statement = transaction.prepare(
+                "INSERT OR REPLACE INTO scoop_bucket(path,stamp,rows,measured_at)
+                 VALUES(?1,?2,?3,?4)",
+            )?;
+            let measured_at = unix_seconds();
+            for (path, stamp, rows) in stamps {
+                statement.execute(params![path, stamp, *rows as i64, measured_at])?;
+            }
+        }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -724,19 +886,47 @@ pub fn path_key(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
 }
 
-const MIGRATIONS: &[&str] = &[
-    "CREATE TABLE IF NOT EXISTS meta(path TEXT PRIMARY KEY,pinned INTEGER DEFAULT 0,
-        tags TEXT DEFAULT '',hidden INTEGER DEFAULT 0,command TEXT,shell_type TEXT);
-     CREATE TABLE IF NOT EXISTS stats(path TEXT PRIMARY KEY,runs INTEGER DEFAULT 0,last_run TEXT);",
-    "ALTER TABLE meta DROP COLUMN hidden;",
-    "ALTER TABLE meta ADD COLUMN last_args TEXT; ALTER TABLE meta ADD COLUMN admin INTEGER DEFAULT 0;",
-    "ALTER TABLE meta ADD COLUMN runtime_profile TEXT DEFAULT '{}';",
-    "ALTER TABLE meta ADD COLUMN aliases TEXT DEFAULT '[]';
-     ALTER TABLE meta ADD COLUMN launch_plans TEXT DEFAULT '[]';",
-    "ALTER TABLE stats ADD COLUMN recent_hidden INTEGER DEFAULT 0;",
-    "ALTER TABLE meta ADD COLUMN chosen_entry TEXT;",
-    "ALTER TABLE meta ADD COLUMN terminal_shell TEXT;",
-];
+/// 结构版本：只保留一版，改结构就改 `SCHEMA` 并把版本号加一。
+const SCHEMA_VERSION: i64 = 1;
+
+/// 全部表结构。缓存表都可随时丢弃，删了只影响下次扫描速度。
+const SCHEMA: &str = "\
+CREATE TABLE IF NOT EXISTS meta(
+    path TEXT PRIMARY KEY,
+    pinned INTEGER DEFAULT 0,
+    tags TEXT DEFAULT '',
+    command TEXT,
+    shell_type TEXT,
+    last_args TEXT,
+    admin INTEGER DEFAULT 0,
+    runtime_profile TEXT DEFAULT '{}',
+    aliases TEXT DEFAULT '[]',
+    launch_plans TEXT DEFAULT '[]',
+    chosen_entry TEXT,
+    terminal_shell TEXT);
+CREATE TABLE IF NOT EXISTS stats(
+    path TEXT PRIMARY KEY,
+    runs INTEGER DEFAULT 0,
+    last_run TEXT,
+    recent_hidden INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS scoop_manifest(
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    mtime INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    bucket TEXT NOT NULL,
+    summary TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS scoop_size(
+    path TEXT PRIMARY KEY,
+    stamp INTEGER NOT NULL,
+    bytes INTEGER NOT NULL,
+    measured_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS scoop_bucket(
+    path TEXT PRIMARY KEY,
+    stamp INTEGER NOT NULL,
+    rows INTEGER NOT NULL,
+    measured_at INTEGER NOT NULL);";
 
 #[cfg(test)]
 mod tests {
@@ -804,19 +994,100 @@ mod tests {
             store.pin(path, true).unwrap();
             store.record_run(path, None).unwrap();
         }
-        let candidates = store.orphan_candidates(&[root.clone()]).unwrap();
-        assert_eq!(candidates, [missing.clone()]);
+        let candidates = store
+            .orphan_candidates(std::slice::from_ref(&root))
+            .unwrap();
+        assert_eq!(candidates, std::slice::from_ref(&missing));
         assert_eq!(
             store
-                .orphan_candidates(&[root.clone(), absent_root.clone()])
+                .orphan_candidates(&[root.clone(), absent_root])
                 .unwrap(),
-            [missing.clone()]
+            std::slice::from_ref(&missing)
         );
         assert_eq!(store.prune_orphans(&[root]).unwrap(), 1);
         let metadata = store.metadata().unwrap();
         assert!(metadata.contains_key(&path_key(&existing.to_string_lossy())));
         assert!(!metadata.contains_key(&path_key(&missing.to_string_lossy())));
         assert!(metadata.contains_key(&path_key(&offline_tool.to_string_lossy())));
+    }
+
+    #[test]
+    fn outdated_schema_is_backed_up_and_rebuilt() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("data.db");
+        {
+            // 模拟上一版结构：缺列、版本号不同。
+            let old = Connection::open(&path).unwrap();
+            old.execute_batch(
+                "CREATE TABLE meta(path TEXT PRIMARY KEY,pinned INTEGER DEFAULT 0,hidden INTEGER);
+                 INSERT INTO meta(path,pinned) VALUES('d:\\tools\\fscan',1);",
+            )
+            .unwrap();
+            old.pragma_update(None, "user_version", 9).unwrap();
+        }
+
+        let store = Store::open(&path).unwrap();
+        let version: i64 = store
+            .connection()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        // 新结构可直接写全列，说明重建生效而不是残留在旧表上。
+        store
+            .record_run(Path::new(r"D:\Tools\runner.exe"), Some("--help"))
+            .unwrap();
+        assert!(
+            store
+                .metadata()
+                .unwrap()
+                .contains_key(&path_key(r"D:\Tools\runner.exe"))
+        );
+        assert!(path.with_extension("db.bak").is_file());
+    }
+
+    #[test]
+    fn scoop_caches_round_trip_and_replace_stale_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("data.db")).unwrap();
+
+        let manifest = Manifest {
+            path: r"D:\scoop\buckets\main\bucket\git.json".into(),
+            size: 128,
+            mtime: 1_700_000_000_000,
+            name: "git".into(),
+            version: "2.51".into(),
+            bucket: "main".into(),
+            summary: "分布式版本控制".into(),
+            reused: false,
+        };
+        store
+            .replace_scoop_manifests(std::slice::from_ref(&manifest))
+            .unwrap();
+        let cached = store.scoop_manifests().unwrap();
+        let entry = cached.get(&manifest.path).unwrap();
+        assert_eq!(entry.0, 128);
+        assert_eq!(entry.1, 1_700_000_000_000);
+        assert_eq!(entry.3, "2.51");
+        assert_eq!(entry.4, "main");
+
+        let row = SizeRow {
+            package: "git".into(),
+            version: "2.51".into(),
+            path: r"D:\scoop\apps\git\2.51".into(),
+            stamp: 42,
+            bytes: 4096,
+            reused: false,
+        };
+        store.replace_scoop_sizes(std::slice::from_ref(&row)).unwrap();
+        let sizes = store.scoop_sizes().unwrap();
+        let (stamp, bytes, measured_at) = sizes.get(&row.path).unwrap();
+        assert_eq!(*stamp, 42);
+        assert_eq!(*bytes, 4096);
+        assert!(*measured_at > 0);
+
+        // 整表替换：旧行必须消失，不能留下悬空缓存。
+        store.replace_scoop_sizes(&[]).unwrap();
+        assert!(store.scoop_sizes().unwrap().is_empty());
     }
 
     #[test]

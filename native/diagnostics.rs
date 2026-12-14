@@ -70,7 +70,7 @@ fn write(level: &str, message: &str) {
     let message = message.replace(['\r', '\n'], " ");
     let line = format!(
         "{} - {level} - {message}\n",
-        chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f")
+        crate::clock::LocalTime::now().stamp()
     );
     if let Some(log) = LOG.get() {
         let mut log = log.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

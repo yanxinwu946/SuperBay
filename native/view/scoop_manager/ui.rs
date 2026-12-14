@@ -24,6 +24,16 @@ pub(super) fn action_button(button: Button) -> Button {
         .cursor_pointer()
 }
 
+/// 行内图标语义着色：可用时按含义上色，禁用时保持中性，避免出现
+/// 「看着能点、其实点不动」的误导；颜色取自主题，深浅色自动适配。
+pub(super) fn tint(button: Button, enabled: bool, color: Hsla) -> Button {
+    if enabled {
+        button.text_color(color)
+    } else {
+        button
+    }
+}
+
 /// 工具栏按钮统一尺寸：标准高度、一致内边距、圆角与悬停指针。
 pub(super) fn standard_button(button: Button) -> Button {
     button

@@ -9,7 +9,7 @@ impl Workspace {
     pub(super) fn open_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_page = None;
         self.guide = true;
-        self.list_focus.focus(window);
+        self.list_focus.focus(window, cx);
         cx.notify();
     }
 

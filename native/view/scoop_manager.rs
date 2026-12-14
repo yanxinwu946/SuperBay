@@ -1,14 +1,16 @@
+mod cache;
 mod engine;
 mod hub;
 mod panels;
+mod search;
 mod state;
 mod ui;
 
-pub(super) use engine::{batch_targets, input_root, perform, version_key};
-pub(super) use state::{Manager, TaskState};
+pub(super) use engine::{batch_targets, input_root, package_name, perform, version_key};
+pub(super) use state::{BoundMap, BoundTool, Manager, Sort, TaskState};
 pub(super) use ui::{cell, columns};
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowOptions, prelude::*, px, size,
@@ -17,7 +19,10 @@ use gpui_component::{Root, WindowExt};
 
 use crate::{scoop, view::Workspace};
 
-gpui::actions!(scoop_window, [CloseManager, FindPackage, RefreshPackages]);
+gpui::actions!(
+    scoop_window,
+    [CloseManager, FindPackage, RefreshPackages, MoveUp, MoveDown, ToggleCheck, ToggleDetail, UninstallRow, FocusFilter]
+);
 
 impl Workspace {
     /// 打开环境管理面板：按运行时/服务类型分组的轻量视图，底层仍复用 Scoop。
@@ -33,19 +38,38 @@ impl Workspace {
             return;
         };
         let root = scoop::detect(settings.scoop_root());
-        // 直接从目录元数据算出绑定运行时数量，随窗口传入；避免新窗口在父更新
-        // 租约内同步渲染时再 read Workspace 造成重复借用。
+        // 直接从目录元数据算出绑定运行时数量与「包 → 工具」反向索引，随窗口传入；
+        // 避免新窗口在父更新租约内同步渲染时再 read Workspace 造成重复借用。
+        let mut bindings: BoundMap = HashMap::new();
         let bound = self
             .catalog
             .entries
             .iter()
             .filter(|entry| {
-                entry
+                let Some(versions) = entry
                     .metadata
                     .runtime
                     .get("versions")
                     .and_then(|value| value.as_object())
-                    .is_some_and(|versions| !versions.is_empty())
+                else {
+                    return false;
+                };
+                for (family, reference) in versions {
+                    let package = reference["package"].as_str().unwrap_or_default();
+                    if package.is_empty() {
+                        continue;
+                    }
+                    let version = reference["version"].as_str().unwrap_or_default();
+                    bindings
+                        .entry(package.to_owned())
+                        .or_default()
+                        .push(BoundTool {
+                        name: entry.name.clone(),
+                        family: family.clone(),
+                        version: version.to_owned(),
+                    });
+                }
+                !versions.is_empty()
             })
             .count();
         let favorites: HashSet<String> = settings.favorite_packages().into_iter().collect();
@@ -61,7 +85,7 @@ impl Workspace {
             px(740.).min(area.height - px(84.)),
         );
         let bounds = Bounds::centered(display_id, preferred, cx);
-        match cx.open_window(
+        let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -77,8 +101,9 @@ impl Workspace {
                 ..Default::default()
             },
             move |window, cx| {
-                let view =
-                    cx.new(|cx| hub::HubView::new(workspace, root, bound, favorites, window, cx));
+                let view = cx.new(|cx| {
+                    hub::HubView::new(workspace, root, bound, bindings, favorites, window, cx)
+                });
                 let manager = view.read(cx).state.clone();
                 window.on_window_should_close(cx, move |window, cx| {
                     if manager.read(cx).busy {
@@ -90,10 +115,18 @@ impl Workspace {
                 });
                 cx.new(|cx| Root::new(view, window, cx))
             },
-        ) {
-            Ok(handle) => self.hub_window = Some(handle),
-            Err(error) => Self::notify_error(error, window, cx),
-        }
+        );
+        cx.spawn_in(window, async move |this, cx| match opened.await {
+            Ok(handle) => {
+                let _ = cx.update(|_, cx| {
+                    let _ = this.update(cx, |this, _| this.hub_window = Some(handle));
+                });
+            }
+            Err(error) => {
+                let _ = cx.update(|window, cx| Self::notify_error(error, window, cx));
+            }
+        })
+        .detach();
     }
 
     /// 持久化收藏置顶的软件包名（Hub 内星标切换后回写配置）。

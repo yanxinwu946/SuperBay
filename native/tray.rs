@@ -29,8 +29,8 @@ use windows::{
                 SetForegroundWindow, SetLayeredWindowAttributes, SetMenuDefaultItem, ShowWindow,
                 TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TPM_RIGHTBUTTON,
                 TPM_VERTICAL, TPMPARAMS, TrackPopupMenuEx, WM_APP, WM_CONTEXTMENU, WM_HOTKEY,
-                WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST, WS_POPUP,
+                WM_LBUTTONUP, WM_MBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WS_EX_LAYERED,
+                WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
@@ -43,6 +43,7 @@ const HOTKEY_ID: i32 = 1;
 #[derive(Clone, Copy)]
 pub enum Event {
     Show,
+    Hub,
     Settings,
     Quit,
 }
@@ -60,11 +61,17 @@ pub struct Handle {
 
 struct State {
     hotkey: Mutex<Option<Keystroke>>,
+    /// 当前后台任务的简短描述，悬停托盘图标即可看到进度。
+    status: Mutex<Option<String>>,
 }
 
 impl State {
     fn hotkey(&self) -> Option<Keystroke> {
         self.hotkey.lock().ok().and_then(|hotkey| hotkey.clone())
+    }
+
+    fn status(&self) -> Option<String> {
+        self.status.lock().ok().and_then(|status| status.clone())
     }
 }
 
@@ -92,10 +99,14 @@ pub fn install(
     unsafe {
         let module = GetModuleHandleW(PCWSTR::null())?;
         let instance = HINSTANCE(module.0);
+        // Win32 用 MAKEINTRESOURCE 约定把资源 ID 当指针传：地址就是 ID 本身。
+        // 这里必须写死 1，不能用 ptr::dangling——那是按类型对齐算出来的地址（u16 会得到 2）。
+        #[allow(clippy::manual_dangling_ptr)]
         let icon = LoadIconW(Some(instance), PCWSTR(1 as *const u16))?;
         let menu_owner = MenuOwner::new(instance)?;
         let state = Arc::new(State {
             hotkey: Mutex::new(None),
+            status: Mutex::new(None),
         });
         let hotkey_error = match &preferences.hotkey {
             Some(hotkey) => match crate::hotkey::binding(hotkey) {
@@ -290,6 +301,20 @@ impl Handle {
         }
     }
 
+    /// 后台任务进行中时把进度写进托盘提示，结束后传 `None` 复位。
+    pub fn set_status(&self, status: Option<&str>) {
+        let next = status.map(str::to_owned);
+        let Ok(mut current) = self.state.status.lock() else {
+            return;
+        };
+        if *current == next {
+            return;
+        }
+        *current = next;
+        drop(current);
+        self.update_tip();
+    }
+
     fn update_tip(&self) {
         let mut icon = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -338,10 +363,15 @@ fn show_window(hwnd: HWND) {
 }
 
 fn apply_tip(icon: &mut NOTIFYICONDATAW, state: &State) {
-    let title = match state.hotkey() {
-        Some(hotkey) => format!("SuperBay · {}", Kbd::format(&hotkey)),
-        None => "SuperBay".to_owned(),
-    };
+    let mut title = String::from("SuperBay");
+    if let Some(status) = state.status() {
+        title.push_str(" · ");
+        title.push_str(&status);
+    }
+    if let Some(hotkey) = state.hotkey() {
+        title.push_str(" · ");
+        title.push_str(&Kbd::format(&hotkey));
+    }
     set_text(&mut icon.szTip, &title);
 }
 
@@ -407,6 +437,12 @@ unsafe extern "system" fn tray_proc(
                     menu(tray, position);
                 }
                 WM_LBUTTONUP | NIN_SELECT => show(tray),
+                // 中键直通环境管理：不打断当前窗口，常用面板一次到位。
+                WM_MBUTTONUP => {
+                    let (hwnd, sender) = (tray.icon.hWnd, tray.sender.clone());
+                    show_window(hwnd);
+                    let _ = sender.try_send(Event::Hub);
+                }
                 event if event == NIN_SELECT | NINF_KEY => show(tray),
                 _ => {}
             },
@@ -435,8 +471,9 @@ unsafe fn show(tray: &Tray) {
 
 unsafe fn menu(tray: &Tray, position: Option<POINT>) {
     const SHOW: i32 = 1;
-    const SETTINGS: i32 = 2;
-    const QUIT: i32 = 3;
+    const HUB: i32 = 2;
+    const SETTINGS: i32 = 3;
+    const QUIT: i32 = 4;
     unsafe {
         let owner = tray.menu_owner.0;
         let icon = &tray.icon;
@@ -452,6 +489,7 @@ unsafe fn menu(tray: &Tray, position: Option<POINT>) {
         };
         let show_label = HSTRING::from(show_label);
         let _ = AppendMenuW(menu, MF_STRING, SHOW as usize, &show_label);
+        let _ = AppendMenuW(menu, MF_STRING, HUB as usize, w!("环境管理…"));
         let _ = AppendMenuW(menu, MF_STRING, SETTINGS as usize, w!("设置…"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, QUIT as usize, w!("退出"));
@@ -503,6 +541,10 @@ unsafe fn menu(tray: &Tray, position: Option<POINT>) {
             SHOW => {
                 show_window(icon.hWnd);
                 let _ = tray.sender.try_send(Event::Show);
+            }
+            HUB => {
+                show_window(icon.hWnd);
+                let _ = tray.sender.try_send(Event::Hub);
             }
             SETTINGS => {
                 show_window(icon.hWnd);

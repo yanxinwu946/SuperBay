@@ -91,11 +91,28 @@ pub(crate) fn perform(
     }
     let read_only = operation
         .as_ref()
-        .is_some_and(|(operation, _)| matches!(operation, Operation::Status | Operation::Search));
+        .is_some_and(|(operation, _)| *operation == Operation::Status);
     let targets = operation
         .as_ref()
         .map(|(_, values)| values.clone())
         .unwrap_or_default();
+    // 任务栏与 Alt-Tab 都能看到进度标签，切走后再回来不必靠猜。
+    if let Some((operation, values)) = operation.as_ref() {
+        window.set_window_title(&format!("环境管理 · SuperBay · {}", operation.label()));
+        let status = if values.is_empty() {
+            format!("正在{}", operation.label())
+        } else {
+            format!("正在{} {} 项", operation.label(), values.len())
+        };
+        if let Some(owner) = state
+            .read(cx)
+            .owner
+            .as_ref()
+            .and_then(|weak| weak.upgrade())
+        {
+            owner.update(cx, |workspace, _| workspace.set_tray_status(Some(&status)));
+        }
+    }
     let activity = operation.as_ref().map(|(operation, values)| {
         let operation = *operation;
         let values = values.clone();
@@ -134,16 +151,12 @@ pub(crate) fn perform(
     let job_root = root.clone();
     let job_operation = operation.clone();
     let job = cx.background_executor().spawn(async move {
-        let read_only = job_operation.as_ref().is_some_and(|(operation, _)| {
-            matches!(operation, Operation::Status | Operation::Search)
-        });
+        let read_only = job_operation
+            .as_ref()
+            .is_some_and(|(operation, _)| *operation == Operation::Status);
         let output = job_operation.map(|(operation, values)| {
-            let result = if matches!(operation, Operation::Status | Operation::Search) {
-                scoop::objects(
-                    &job_root,
-                    operation,
-                    values.first().map_or("", String::as_str),
-                )
+            let result = if operation == Operation::Status {
+                scoop::status(&job_root)
             } else {
                 scoop::execute_many_stream(&job_root, operation, &values, Some(sender.clone()))
             };
@@ -207,11 +220,20 @@ pub(crate) fn perform(
             }
             let (output, versions, root) = job.await;
             let _ = cx.update(|window, cx| {
+                window.set_window_title("环境管理 · SuperBay");
+                if let Some(owner) = pump_state
+                    .read(cx)
+                    .owner
+                    .as_ref()
+                    .and_then(|weak| weak.upgrade())
+                {
+                    owner.update(cx, |workspace, _| workspace.set_tray_status(None));
+                }
                 pump_state.update(cx, |state, cx| {
                     state.busy = false;
                     match output {
                         Some(Ok((operation, rows, details))) => match operation {
-                            Operation::Status | Operation::Search => {
+                            Operation::Status => {
                                 let count = rows.len();
                                 state.results = Some((operation, rows.into()));
                                 state.result_root = Some(root.clone());
@@ -228,6 +250,10 @@ pub(crate) fn perform(
                                 }
                             }
                             _ => {
+                                // 软件源刚同步过：旧索引已过期，下次打开搜索页重建。
+                                if operation == Operation::Sync {
+                                    state.index_root = None;
+                                }
                                 let mut failed = Vec::new();
                                 for row in &rows {
                                     let package = package_name(&row.name);
@@ -252,8 +278,21 @@ pub(crate) fn perform(
                                 let summary = if failed.is_empty() {
                                     format!("{success} 项已完成")
                                 } else {
-                                    format!("{success} 项完成 · {} 项失败", failed.len())
+                                    let hint = scoop::classify_failure(&details);
+                                    format!("{success} 项完成 · {} 项失败：{hint}", failed.len())
                                 };
+                                // 长任务多半跑在用户已经把窗口切走的时候，
+                                // 结局要么进活动条，要么进系统通知中心，不重复。
+                                crate::notify::scoop_task(
+                                    window,
+                                    cx,
+                                    if failed.is_empty() {
+                                        "Scoop 任务完成"
+                                    } else {
+                                        "Scoop 任务部分失败"
+                                    },
+                                    summary.clone(),
+                                );
                                 if let Some(id) = activity {
                                     state.finish_activity(
                                         id,
@@ -271,6 +310,12 @@ pub(crate) fn perform(
                         },
                         Some(Err(error)) => {
                             let message = format!("{error:#}");
+                            crate::notify::scoop_task(
+                                window,
+                                cx,
+                                "Scoop 任务失败",
+                                message.clone(),
+                            );
                             window.push_notification(message.clone(), cx);
                             for mark in state.marks.values_mut() {
                                 if mark.state == TaskState::Running {
@@ -281,7 +326,7 @@ pub(crate) fn perform(
                                 state.finish_activity(
                                     id,
                                     TaskState::Failed,
-                                    "命令执行失败".to_owned(),
+                                    scoop::classify_failure(&message).to_owned(),
                                     Vec::new(),
                                     message,
                                 );
@@ -303,7 +348,8 @@ pub(crate) fn perform(
                                     .map(|item| (item.package.clone(), item.version.clone()));
                             }
                             state.versions = versions;
-                            state.inventory_root = Some(root);
+                            state.inventory_root = Some(root.clone());
+                            spawn_size_pass(pump_state.clone(), root.clone(), window, cx);
                             state.anchor = state.selected.clone();
                             state.multiple.retain(|(package, version)| {
                                 state.versions.iter().any(|item| {
@@ -324,6 +370,37 @@ pub(crate) fn perform(
                     cx.notify();
                 });
                 window.refresh();
+            });
+        })
+        .detach();
+}
+
+/// 首屏库存出现后，在后台递归统计各版本体积并回填，不阻塞列表渲染。
+fn spawn_size_pass(
+    state: Entity<Manager>,
+    root: PathBuf,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let task = cx
+        .background_executor()
+        .spawn(async move { super::cache::sizes(&root) });
+    window
+        .spawn(cx, async move |cx| {
+            let sizes = task.await;
+            let _ = cx.update(|_, cx| {
+                state.update(cx, |manager, cx| {
+                    for (package, version, size) in sizes {
+                        if let Some(item) = manager
+                            .versions
+                            .iter_mut()
+                            .find(|item| item.package == package && item.version == version)
+                        {
+                            item.size_bytes = size;
+                        }
+                    }
+                    cx.notify();
+                });
             });
         })
         .detach();

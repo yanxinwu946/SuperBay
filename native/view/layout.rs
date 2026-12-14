@@ -1,9 +1,12 @@
+use super::*;
+use crate::view::icons::{Glyph, glyph};
+use crate::view::motion;
 use gpui::{
-    App, Context, Corner, Div, ElementId, Entity, Hsla, Stateful, Window, div, prelude::*, px, rgb,
-    uniform_list,
+    Anchor, App, Context, Div, ElementId, Entity, ExternalPaths, Hsla, Role, Stateful, Window, div,
+    prelude::*, px, rgb, uniform_list,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Root, Sizable, StyledExt, Theme,
+    ActiveTheme, Icon, IconName, Sizable, StyledExt, Theme, ThemeTokens,
     button::ButtonVariants,
     h_flex,
     input::Input,
@@ -13,9 +16,6 @@ use gpui_component::{
     tooltip::Tooltip,
     v_flex,
 };
-
-use super::*;
-use crate::view::icons::{Glyph, glyph};
 
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
@@ -111,6 +111,9 @@ impl Palette {
         theme.colors.tab = p.inset;
         theme.colors.group_box = p.inset;
         theme.colors.switch = p.line;
+        // 组件（复选框、开关、滑杆、进度条）读的是旧式 tokens，而不是 colors；
+        // 只改 colors 会让选中态继续用默认近白色，所以两套色板一起回写。
+        theme.tokens = ThemeTokens::from(theme.colors);
     }
 }
 
@@ -137,10 +140,8 @@ impl Render for Workspace {
                 });
             }
         }
-        let dialogs = Root::render_dialog_layer(window, cx);
-        let notifications = Root::render_notification_layer(window, cx);
         if self.guide {
-            return div()
+            let guide = div()
                 .id("guide-page")
                 .relative()
                 .size_full()
@@ -152,11 +153,10 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &EscapeWorkspace, window, cx| {
                     this.escape_workspace(window, cx)
                 }))
-                .child(self.guide_content(cx))
-                .children(dialogs)
-                .children(notifications);
+                .child(self.guide_content(cx));
+            return motion::enter("guide-enter", guide).into_any_element();
         }
-        div()
+        let shell = div()
             .id("superbay")
             .relative()
             .size_full()
@@ -250,6 +250,9 @@ impl Render for Workspace {
                     this.save_note(window, cx);
                 }
             }))
+            .on_drop::<ExternalPaths>(
+                cx.listener(|this, paths, window, cx| this.adopt_dropped_paths(paths, window, cx)),
+            )
             .child(self.sidebar(p, cx))
             .child(
                 v_flex()
@@ -272,9 +275,8 @@ impl Render for Workspace {
                                 |main| main.child(self.detail(p, compact, cx)),
                             ),
                     ),
-            )
-            .children(dialogs)
-            .children(notifications)
+            );
+        motion::enter("workspace-enter", shell).into_any_element()
     }
 }
 
@@ -511,6 +513,8 @@ impl Workspace {
                 let tip = format!("{}\n{subtitle} · {kind}", item.name);
                 let path = item.path.clone();
                 let view = entity.downgrade();
+                let hover_view = entity.downgrade();
+                let hovered = self.hovered == Some(index) && !active;
                 let has_recent = entry_has_recent(item);
                 let menu = entry_menu(entity.downgrade(), path, entry_has_python(item), has_recent);
                 v_flex()
@@ -528,7 +532,17 @@ impl Workspace {
                     .border_color(if active { p.accent } else { p.line })
                     .bg(if active { p.selection } else { p.surface })
                     .shadow_sm()
-                    .hover(|card| card.bg(p.inset).top(px(-3.)).shadow_md())
+                    .on_hover(move |over, _, cx| {
+                        let _ = hover_view
+                            .update(cx, |this, cx| this.set_hovered(over.then_some(index), cx));
+                    })
+                    .child(motion::hover_wash(
+                        ("grid-hover", index),
+                        p.inset,
+                        px(8.),
+                        hovered,
+                    ))
+                    .hover(|card| card.top(px(-3.)).shadow_md())
                     .active(|card| card.top(px(1.)))
                     .cursor_pointer()
                     .child(
@@ -570,6 +584,10 @@ impl Workspace {
                             .child(kind_tag(kind, p)),
                     )
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .role(Role::ListBoxOption)
+                    .aria_label(format!("{} · {}", item.name, kind))
+                    .aria_selected(active)
+                    .when(active, |card| card.aria_active_descendant())
                     .on_click(move |event, window, cx| {
                         let _ = view.update(cx, |this, cx| {
                             let modifiers = event.modifiers();
@@ -604,6 +622,7 @@ impl Workspace {
                 div().flex_1().max_w(px(560.)).min_w_0().child(
                     Input::new(&self.search)
                         .cleanable(true)
+                        .aria_label("搜索工具")
                         .prefix(Icon::new(IconName::Search).small().text_color(p.muted))
                         .suffix(keycap("Ctrl K", p)),
                 ),
@@ -1059,7 +1078,7 @@ impl Workspace {
         let sort = self.sort;
         let dense = self.dense;
         let layout = Popover::new("result-layout")
-            .anchor(Corner::TopRight)
+            .anchor(Anchor::TopRight)
             .trigger(
                 button("result-layout-button")
                     .outline()
@@ -1110,7 +1129,7 @@ impl Workspace {
                     )
             });
         let filter = Popover::new("type-filter")
-            .anchor(Corner::TopRight)
+            .anchor(Anchor::TopRight)
             .trigger(
                 button("filter")
                     .outline()
@@ -1150,7 +1169,7 @@ impl Workspace {
                             }),
                     )
             });
-        v_flex()
+        let column = v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -1232,6 +1251,12 @@ impl Workspace {
                 v_flex()
                     .id("results-panel")
                     .track_focus(&self.list_focus)
+                    .role(Role::ListBox)
+                    .aria_label(if self.grid {
+                        "工具网格"
+                    } else {
+                        "工具列表"
+                    })
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -1303,7 +1328,7 @@ impl Workspace {
                                             .collect()
                                     },
                                 )
-                                .track_scroll(self.list.clone())
+                                .track_scroll(&self.list)
                                 .flex_1()
                                 .min_h_0()
                                 .w_full(),
@@ -1368,7 +1393,18 @@ impl Workspace {
                                 .child("打开")
                         },
                     ),
-            )
+            );
+        // 视图模式换了才换 id，所以只有列表↔网格切换会重跑这段淡入。
+        motion::fade(
+            if self.grid {
+                "center-grid"
+            } else {
+                "center-list"
+            },
+            column,
+            0.,
+        )
+        .into_any_element()
     }
 
     fn row(&self, index: usize, p: Palette, entity: &Entity<Workspace>) -> Stateful<Div> {
@@ -1389,6 +1425,8 @@ impl Workspace {
         let has_recent = entry_has_recent(entry);
         let label = entry_kind_label(entry);
         let entity = entity.downgrade();
+        let hover_view = entity.clone();
+        let hovered = self.hovered == Some(index) && !selected;
         div()
             .id(("entry-container", index))
             .h(px(self.list_row_height()))
@@ -1403,9 +1441,19 @@ impl Workspace {
                     .px_2p5()
                     .rounded(px(10.))
                     .cursor_pointer()
-                    .hover(|row| row.bg(p.inset))
+                    .on_hover(move |over, _, cx| {
+                        let _ = hover_view
+                            .update(cx, |this, cx| this.set_hovered(over.then_some(index), cx));
+                    })
+                    .child(motion::hover_wash(
+                        ("entry-hover", index),
+                        p.inset,
+                        px(10.),
+                        hovered,
+                    ))
                     .when(selected, |row| {
-                        row.bg(p.selection).child(
+                        row.bg(p.selection).child(motion::fade(
+                            ("entry-bar", index),
                             div()
                                 .absolute()
                                 .left_0()
@@ -1414,7 +1462,8 @@ impl Workspace {
                                 .w(px(3.))
                                 .rounded_full()
                                 .bg(p.accent),
-                        )
+                            0.,
+                        ))
                     })
                     .child(icon_tile(
                         kind_icon(entry.kinds[0]),
@@ -1469,6 +1518,12 @@ impl Workspace {
                             cx.notify();
                         });
                     })
+                    // 键盘焦点停在列表容器上，所以把“当前选中”通过
+                    // aria-activedescendant 报给读屏器，而不是每行抢焦点。
+                    .role(Role::ListBoxOption)
+                    .aria_label(format!("{} · {}", entry.name, label))
+                    .aria_selected(selected)
+                    .when(selected, |row| row.aria_active_descendant())
                     .context_menu(entry_menu(menu_view, path, has_python, has_recent)),
             )
     }
@@ -1540,31 +1595,36 @@ impl Workspace {
             .border_l_1()
             .border_color(p.line);
         let Some(entry) = self.selected_entry() else {
-            return panel.child(
-                v_flex()
-                    .size_full()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .p_6()
-                    .child(icon_tile(
-                        IconName::PanelRightOpen,
-                        44.,
-                        p.selection,
-                        p.accent,
-                    ))
-                    .child(div().text_sm().font_semibold().child("未选择条目"))
-                    .child(
-                        div()
-                            .text_center()
-                            .text_xs()
-                            .text_color(p.muted)
-                            .child("从列表中选择一个工具，查看它的路径与启动方式。"),
-                    ),
-            );
+            return motion::fade(
+                "detail-empty",
+                panel.child(
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .p_6()
+                        .child(icon_tile(
+                            IconName::PanelRightOpen,
+                            44.,
+                            p.selection,
+                            p.accent,
+                        ))
+                        .child(div().text_sm().font_semibold().child("未选择条目"))
+                        .child(
+                            div()
+                                .text_center()
+                                .text_xs()
+                                .text_color(p.muted)
+                                .child("从列表中选择一个工具，查看它的路径与启动方式。"),
+                        ),
+                ),
+                0.35,
+            )
+            .into_any_element();
         };
         let kind = entry.kinds[0];
-        panel
+        let panel = panel
             .child(
                 v_flex()
                     .id("detail-content")
@@ -1720,13 +1780,12 @@ impl Workspace {
                                     )))
                                 })
                                 .when_some(entry.modified, |panel, modified| {
-                                    let time: chrono::DateTime<chrono::Local> = modified.into();
-                                    panel.child(
-                                        div().text_sm().text_color(p.muted).child(format!(
-                                            "修改 · {}",
-                                            time.format("%Y-%m-%d %H:%M")
-                                        )),
-                                    )
+                                    let time = crate::clock::LocalTime::from_system(modified)
+                                        .map(crate::clock::LocalTime::minute);
+                                    panel.child(div().text_sm().text_color(p.muted).child(format!(
+                                        "修改 · {}",
+                                        time.as_deref().unwrap_or("未知")
+                                    )))
                                 }),
                         )
                     })
@@ -1747,6 +1806,8 @@ impl Workspace {
             )
             .when(entry.directory, |panel| {
                 panel.child(self.note_panel(entry, cx))
-            })
+            });
+        // 选中项一变内容就全换，短淡入让视线跟得上，不至于硬切。
+        motion::fade(format!("detail-{}", entry.name), panel, 0.35).into_any_element()
     }
 }

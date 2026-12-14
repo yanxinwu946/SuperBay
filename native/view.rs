@@ -6,6 +6,7 @@ mod guide;
 mod icons;
 mod launch_settings;
 mod layout;
+mod motion;
 mod notes;
 mod processes;
 mod scoop_manager;
@@ -22,8 +23,9 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, KeyBinding, Keystroke, PathPromptOptions,
-    ScrollStrategy, Task, UniformListScrollHandle, Window, WindowBounds, WindowId, actions,
+    App, AppContext, Context, Entity, ExternalPaths, FocusHandle, KeyBinding, Keystroke,
+    OperatingSystem, PathPromptOptions, ScrollStrategy, Task, UniformListScrollHandle, Window,
+    WindowBounds, WindowId, actions,
 };
 use gpui_component::{
     Theme, ThemeMode, WindowExt,
@@ -227,6 +229,7 @@ pub struct Workspace {
     search: Entity<InputState>,
     query: String,
     selected: Option<usize>,
+    hovered: Option<usize>,
     group_selection: HashSet<usize>,
     selection_anchor: Option<usize>,
     scope: Scope,
@@ -290,7 +293,10 @@ impl Workspace {
                     this.query = catalog::normalize(search.read(cx).value().as_ref());
                     this.rebuild(true, cx);
                 }
-                InputEvent::PressEnter { secondary: false } if !window.has_active_dialog(cx) => {
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } if !window.has_active_dialog(cx) => {
                     this.run_selected(window, cx);
                 }
                 _ => {}
@@ -311,6 +317,7 @@ impl Workspace {
             search,
             query: String::new(),
             selected: None,
+            hovered: None,
             group_selection: HashSet::new(),
             selection_anchor: None,
             scope: Scope::All,
@@ -349,7 +356,7 @@ impl Workspace {
         view.apply_theme(window, cx);
         cx.on_next_frame(window, |this, window, cx| {
             if this.guide {
-                this.list_focus.focus(window);
+                this.list_focus.focus(window, cx);
             } else {
                 this.focus_search(window, cx);
             }
@@ -437,6 +444,38 @@ impl Workspace {
             _ => {}
         })
         .detach();
+    }
+
+    /// 悬停只记住“当前这一行”，动效层按它切换淡入/淡出，
+    /// 状态没变就不重绘，避免鼠标掠过列表时整屏刷帧。
+    pub(super) fn set_hovered(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        if self.hovered != index {
+            self.hovered = index;
+            cx.notify();
+        }
+    }
+
+    /// 从资源管理器拖进来的路径：目录直接收作工作区，其余情况给一句提示。
+    /// 这是启动器最高频的“换目录”动作，比点开对话框选路径快得多。
+    fn adopt_dropped_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = paths.paths().iter().find(|path| path.is_dir()).cloned() else {
+            window.push_notification("拖入一个文件夹即可切换到该工作区", cx);
+            return;
+        };
+        let Some(settings) = self.settings.as_mut() else {
+            return;
+        };
+        if let Err(error) = settings.add_workspace(&root) {
+            Self::notify_error(error, window, cx);
+            return;
+        }
+        self.activate_workspace(root.clone(), window, cx);
+        window.push_notification(format!("已切换到 {}", root.display()), cx);
     }
 
     fn switch_workspace(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -606,7 +645,10 @@ impl Workspace {
         };
         let previous = tray.hotkey();
         tray.set_hotkey(hotkey.clone())?;
-        let stored = hotkey.as_ref().map(Keystroke::unparse).unwrap_or_default();
+        let stored = hotkey
+            .as_ref()
+            .map(|hotkey| hotkey.unparse(OperatingSystem::Windows))
+            .unwrap_or_default();
         let Some(settings) = self.settings.as_mut() else {
             let _ = tray.set_hotkey(previous);
             anyhow::bail!("无法读取应用设置");
@@ -822,25 +864,39 @@ impl Workspace {
             Ok(watcher) => {
                 let timer = cx.background_executor().clone();
                 let task = cx.spawn_in(window, async move |view, cx| {
+                    // Trailing-edge debounce: a burst keeps pushing the deadline back
+                    // until the stream goes quiet for one window, so one build or
+                    // extraction collapses into a single refresh instead of a scan
+                    // every 300 ms.
+                    const QUIET: Duration = Duration::from_millis(160);
+                    const DEADLINE: Duration = Duration::from_millis(1_800);
+                    let absorb = |name: String, full: &mut bool, changed: &mut HashSet<String>| {
+                        if name == "*" {
+                            *full = true;
+                        } else {
+                            changed.insert(name);
+                        }
+                    };
                     loop {
                         let Ok(first) = receiver.recv().await else {
                             break;
                         };
-                        timer.timer(Duration::from_millis(300)).await;
-                        let mut full = overflow.swap(false, Ordering::Relaxed);
+                        let mut full = false;
                         let mut changed = HashSet::new();
-                        if first == "*" {
-                            full = true;
-                        } else {
-                            changed.insert(first);
-                        }
-                        while let Ok(name) = receiver.try_recv() {
-                            if name == "*" {
-                                full = true;
-                            } else {
-                                changed.insert(name);
+                        absorb(first, &mut full, &mut changed);
+                        let deadline = Instant::now() + DEADLINE;
+                        loop {
+                            timer.timer(QUIET).await;
+                            let mut active = false;
+                            while let Ok(name) = receiver.try_recv() {
+                                absorb(name, &mut full, &mut changed);
+                                active = true;
+                            }
+                            if !active || Instant::now() >= deadline {
+                                break;
                             }
                         }
+                        full |= overflow.swap(false, Ordering::Relaxed);
                         let update = if full {
                             Some(None)
                         } else if changed.is_empty() {
@@ -1157,6 +1213,19 @@ impl Workspace {
         }
     }
 
+    /// 托盘菜单「环境管理」：窗口已召回，这里只负责把面板打开或激活。
+    pub(crate) fn open_tray_hub(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.runtime_hub(window, cx);
+        cx.notify();
+    }
+
+    /// 把后台任务进度写进托盘提示，`None` 表示回到空闲态。
+    pub(crate) fn set_tray_status(&self, status: Option<&str>) {
+        if let Some(tray) = &self.tray {
+            tray.set_status(status);
+        }
+    }
+
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scope = Scope::All;
         self.kind = None;
@@ -1188,7 +1257,7 @@ impl Workspace {
         } else {
             position.unwrap_or(0).saturating_sub(step)
         };
-        self.list_focus.focus(window);
+        self.list_focus.focus(window, cx);
         self.selected = Some(self.results[position]);
         self.selection_anchor = self.selected;
         self.group_selection.clear();

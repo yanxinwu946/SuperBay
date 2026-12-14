@@ -13,20 +13,19 @@ path = "native/main.rs"
 anyhow = "1"
 async-channel = "2"
 base64 = "0.22"
-chrono = "0.4"
-gpui = { version = "=0.2.2", default-features = false }
-gpui-component = { version = "=0.5.1", default-features = false }
-gpui-component-assets = "=0.5.1"
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "windows-manifest"] }
+gpui_platform = "=0.3.0"
+gpui-component = "=1.0.0"
+gpui-kit-assets = "=1.0.0"
 notify = "7"
 pinyin = { version = "0.10", default-features = false, features = ["plain"] }
-regex = "1"
 raw-window-handle = "0.6"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = "1"
 serde_yaml_ng = "0.10"
 tempfile = "3"
 unicode-normalization = "0.1"
-windows = { version = "0.61", features = ["Win32_Security", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.61", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.5"
 
 [profile.dev]
@@ -45,6 +44,12 @@ embed-resource = "3"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
-strip = "symbols"
+panic = "abort"
+strip = true
+
+# 组件库与 gpui 的界面代码对极致优化不敏感，依赖降一档换来明显的体积收益；
+# 应用自身仍按 opt-level = 3 编译。
+[profile.release.package."*"]
+opt-level = "s"

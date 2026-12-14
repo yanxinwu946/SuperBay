@@ -9,7 +9,6 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::LazyLock,
 };
 
 use anyhow::{Context as _, Result, bail};
@@ -316,7 +315,7 @@ impl Workspace {
                     let save = save.clone();
                     move |_, window, cx| save(window, cx)
                 })
-                .footer(move |_, _, _, _| {
+                .footer(h_flex().gap_2p5().justify_end().children({
                     let mut buttons = Vec::new();
                     if let Some(remove) = remove.clone() {
                         buttons.push(
@@ -348,7 +347,7 @@ impl Workspace {
                             }),
                     );
                     buttons
-                })
+                }))
         });
     }
 
@@ -816,22 +815,49 @@ pub(super) fn pick_path(
         .detach();
 }
 
-fn template_fields(command: &str) -> impl Iterator<Item = (&str, &'static str, Range<usize>)> {
-    static PATTERN: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"\{([A-Za-z_\u{3400}-\u{9fff}][\w-]*)(?::(file|dir|text))?\}").unwrap()
-    });
-    PATTERN.captures_iter(command).filter_map(|capture| {
-        let whole = capture.get(0)?;
-        if command[..whole.start()].ends_with('{') || command[whole.end()..].starts_with('}') {
-            return None;
-        }
-        let kind = match capture.get(2).map(|part| part.as_str()) {
-            Some("file") => "file",
-            Some("dir") => "dir",
-            _ => "text",
+fn template_fields<'a>(
+    command: &'a str,
+) -> impl Iterator<Item = (&'a str, &'static str, Range<usize>)> + 'a {
+    let mut fields = Vec::new();
+    let mut cursor = 0;
+    while let Some(offset) = command[cursor..].find('{') {
+        let start = cursor + offset;
+        let body_start = start + 1;
+        let Some(close) = command[body_start..].find('}') else {
+            break;
         };
-        Some((capture.get(1)?.as_str(), kind, whole.range()))
-    })
+        let end = body_start + close + 1;
+        cursor = end;
+        // `{{` / `}}` 是转义写法，原样留给命令行。
+        if command[..start].ends_with('{') || command[end..].starts_with('}') {
+            continue;
+        }
+        if let Some((name, kind)) = template_field(&command[body_start..end - 1]) {
+            fields.push((name, kind, start..end));
+        }
+    }
+    fields.into_iter()
+}
+
+/// `{名称}`、`{名称:file}`、`{名称:dir}`、`{名称:text}`；其余写法照旧当普通文本。
+fn template_field(body: &str) -> Option<(&str, &'static str)> {
+    let (name, kind) = match body.split_once(':') {
+        Some((name, "file")) => (name, "file"),
+        Some((name, "dir")) => (name, "dir"),
+        Some((name, "text")) => (name, "text"),
+        Some(_) => return None,
+        None => (body, "text"),
+    };
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    let word = |character: char| character.is_alphanumeric() || character == '_';
+    let cjk = |character: char| ('\u{3400}'..='\u{9fff}').contains(&character);
+    if !(first.is_alphabetic() || first == '_' || cjk(first)) {
+        return None;
+    }
+    chars
+        .all(|character| word(character) || character == '-' || cjk(character))
+        .then_some((name, kind))
 }
 
 fn render_template(command: &str, values: &HashMap<String, String>) -> String {
@@ -865,6 +891,31 @@ fn already_quoted(command: &str, range: &Range<usize>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placeholders_accept_cjk_latin_digits_and_hyphens() {
+        let fields: Vec<_> = template_fields("run {源文件:file} {arg_1} {my-flag:text}")
+            .map(|(name, kind, _)| (name, kind))
+            .collect();
+        assert_eq!(
+            fields,
+            [("源文件", "file"), ("arg_1", "text"), ("my-flag", "text")]
+        );
+    }
+
+    #[test]
+    fn escaped_braces_and_unknown_kinds_stay_literal() {
+        let command = "cmd {{literal}} {1bad} {ok:weird} {名称:dir} {a}}";
+        let fields: Vec<_> = template_fields(command)
+            .map(|(name, kind, _)| (name, kind))
+            .collect();
+        assert_eq!(fields, [("名称", "dir")]);
+    }
+
+    #[test]
+    fn unterminated_placeholder_is_ignored() {
+        assert_eq!(template_fields("tool {missing").count(), 0);
+    }
 
     #[test]
     fn file_paths_with_spaces_are_quoted_once() {

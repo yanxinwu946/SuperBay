@@ -1,10 +1,10 @@
 use anyhow::{Context as _, Result, bail};
 use gpui::{
-    AnyElement, Bounds, ClipboardItem, Context, FocusHandle, Keystroke, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, size,
+    AnyElement, Bounds, ClipboardItem, Context, FocusHandle, Keystroke, OperatingSystem,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, IconName, Root, StyledExt, WindowExt, button::ButtonVariants, h_flex,
+    ActiveTheme, Disableable, IconName, StyledExt, WindowExt, button::ButtonVariants, h_flex,
     input::Input, kbd::Kbd, switch::Switch, v_flex,
 };
 
@@ -146,7 +146,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle();
-        focus.focus(window);
+        focus.focus(window, cx);
         Self {
             workspace,
             page,
@@ -169,19 +169,16 @@ impl Render for SettingsPage {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dialogs = Root::render_dialog_layer(window, cx);
-        let notifications = Root::render_notification_layer(window, cx);
-        div()
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shell = div()
             .id("settings-window")
             .size_full()
             .key_context("Settings")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &EscapeWorkspace, window, cx| this.close(window, cx)))
-            .child(self.page.clone())
-            .children(dialogs)
-            .children(notifications)
+            .child(self.page.clone());
+        crate::view::motion::enter("settings-enter", shell)
     }
 }
 
@@ -260,7 +257,7 @@ impl Workspace {
         // listeners while the window is being created. Defer until it unwinds.
         cx.defer(move |cx| {
             let close_workspace = workspace.clone();
-            let result = cx.open_window(options, move |window, cx| {
+            let opened = cx.open_window(options, move |window, cx| {
                 let page = cx.new(|cx| {
                     SettingsPage::new(
                         workspace_entity.clone(),
@@ -292,19 +289,24 @@ impl Workspace {
                     cx.new(|cx| SettingsView::new(workspace_entity.clone(), page, window, cx));
                 cx.new(|cx| gpui_component::Root::new(settings, window, cx))
             });
-            match result {
+            cx.spawn(async move |cx| match opened.await {
                 Ok(handle) => {
-                    let _ = workspace.update(cx, |this, _| {
-                        this.settings_window = Some(handle);
+                    cx.update(|cx| {
+                        let _ = workspace.update(cx, |this, _| {
+                            this.settings_window = Some(handle);
+                        });
                     });
                 }
                 Err(error) => {
                     crate::diagnostics::warn(format!("无法打开设置窗口 · {error:#}"));
-                    let _ = cx.update_window(main_window, |_, window, cx| {
-                        window.push_notification(format!("无法打开设置窗口 · {error:#}"), cx);
+                    cx.update(|cx| {
+                        let _ = cx.update_window(main_window, |_, window, cx| {
+                            window.push_notification(format!("无法打开设置窗口 · {error:#}"), cx);
+                        });
                     });
                 }
-            }
+            })
+            .detach();
         });
     }
 
@@ -471,7 +473,8 @@ impl SettingsPage {
             Tab::Tray => {
                 let available = ui.tray_available;
                 let stored_hotkey = ui.hotkey.trim();
-                let configured = Keystroke::parse(stored_hotkey).ok();
+                let configured =
+                    Keystroke::parse_with_os(stored_hotkey, OperatingSystem::Windows).ok();
                 let active = ui.tray_hotkey.clone();
                 let registered = ui.tray_registered;
                 let invalid = !stored_hotkey.is_empty() && configured.is_none();

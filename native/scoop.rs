@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     env, fs,
     io::{BufRead, BufReader, Read},
     os::windows::process::CommandExt,
@@ -96,6 +96,14 @@ pub struct Version {
     pub families: Vec<&'static str>,
     /// Evidence-based environment group assigned at scan time.
     pub env: Env,
+    /// Installed folder size in bytes; computed during the inventory walk.
+    pub size_bytes: u64,
+    /// Manifest description from `manifest.json`.
+    pub description: String,
+    /// Project homepage from `manifest.json`.
+    pub homepage: String,
+    /// Install record modification time; `None` when the descriptor is missing.
+    pub installed_at: Option<SystemTime>,
 }
 
 /// Static description of one runtime/service group.
@@ -365,6 +373,18 @@ fn scan_package(path: &Path) -> Vec<(Version, Option<SystemTime>)> {
         .collect();
         let env = classify(&name, Some(&manifest), &folder);
         let current = current_target.as_deref() == Some(value.as_str());
+        let description = manifest
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let homepage = manifest
+            .get("homepage")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
         out.push((
             Version {
                 package: name.clone(),
@@ -374,10 +394,137 @@ fn scan_package(path: &Path) -> Vec<(Version, Option<SystemTime>)> {
                 bucket: descriptor["bucket"].as_str().unwrap_or_default().into(),
                 families,
                 env,
+                // 体积不在首屏扫描里递归统计：先出列表，后台体积回填（见 [`collect_sizes`]）。
+                size_bytes: 0,
+                description,
+                homepage,
+                installed_at,
             },
             installed_at,
         ));
     }
+    out
+}
+
+/// 递归统计目录占用字节；跳过符号链接/联接，避免环回重复计数。
+/// 单次 `metadata` 同时取类型与大小，避免额外的 `file_type` 系统调用。
+fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            total += dir_size(&entry.path());
+        } else {
+            total += meta.len();
+        }
+    }
+    total
+}
+
+/// 目录/文件的修改时间，换算成 Unix 毫秒；取不到时退回 0（等于「永远未命中」）。
+fn mtime_millis(meta: &fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// 单个版本目录的体积记录。
+#[derive(Clone, Debug)]
+pub struct SizeRow {
+    pub package: String,
+    pub version: String,
+    pub path: String,
+    /// 版本目录的修改时间（毫秒）：目录没动过就直接复用缓存字节数。
+    pub stamp: i64,
+    pub bytes: u64,
+    /// 本次是否直接复用了缓存，调用方据此决定要不要回写。
+    pub reused: bool,
+}
+
+/// 体积缓存行的形状：`(目录修改时间, 字节数, 统计时刻的 Unix 秒)`。
+pub type CachedSize = (i64, u64, u64);
+
+/// 后台体积回填：遍历已安装版本目录，命中 `cached` 的版本不再深递归。
+/// 与首屏库存扫描解耦，避免深递归拖慢列表出现。
+pub fn collect_sizes(root: &Path, cached: &HashMap<String, CachedSize>) -> Vec<SizeRow> {
+    let Ok(package_dirs) = fs::read_dir(root.join("apps")) else {
+        return Vec::new();
+    };
+    let package_dirs: Vec<PathBuf> = package_dirs
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            valid_segment(&name)
+                && !name.eq_ignore_ascii_case("scoop")
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect();
+
+    let workers = walk_parallelism();
+    let mut out = Vec::new();
+    std::thread::scope(|scope| {
+        let chunk_size = package_dirs.len().div_ceil(workers).max(1);
+        let mut handles = Vec::with_capacity(workers);
+        for chunk in package_dirs.chunks(chunk_size) {
+            let chunk = chunk.to_vec();
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                for dir in &chunk {
+                    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let Ok(versions) = fs::read_dir(&dir) else {
+                        continue;
+                    };
+                    for version in versions.flatten() {
+                        let value = version.file_name().to_string_lossy().into_owned();
+                        if value.eq_ignore_ascii_case("current") || !valid_segment(&value) {
+                            continue;
+                        }
+                        if !version.file_type().is_ok_and(|kind| kind.is_dir()) {
+                            continue;
+                        }
+                        let path = version.path();
+                        // 版本目录的时间戳没变就不用再往下走一遍文件树。
+                        let Ok(meta) = version.metadata() else {
+                            continue;
+                        };
+                        let stamp = mtime_millis(&meta);
+                        let key = path.to_string_lossy().into_owned();
+                        let (bytes, reused) = match cached.get(&key) {
+                            Some((cached_stamp, cached_bytes, _)) if *cached_stamp == stamp => {
+                                (*cached_bytes, true)
+                            }
+                            _ => (dir_size(&path), false),
+                        };
+                        local.push(SizeRow {
+                            package: name.to_owned(),
+                            version: value.to_owned(),
+                            path: key,
+                            stamp,
+                            bytes,
+                            reused,
+                        });
+                    }
+                }
+                local
+            }));
+        }
+        for handle in handles {
+            out.extend(handle.join().unwrap_or_default());
+        }
+    });
     out
 }
 
@@ -439,7 +586,6 @@ pub fn is_bucket_name(name: &str) -> bool {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Operation {
     Status,
-    Search,
     Sync,
     Install,
     Update,
@@ -454,7 +600,6 @@ impl Operation {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Status => "检查更新",
-            Self::Search => "搜索",
             Self::Sync => "同步软件源",
             Self::Install => "安装",
             Self::Update => "更新",
@@ -470,12 +615,6 @@ impl Operation {
         let name = match self {
             Self::Status => return Ok(vec!["status", "--local"]),
             Self::Sync => return Ok(vec!["update"]),
-            Self::Search => {
-                if value.trim().is_empty() || value.len() > 120 || value.starts_with('-') {
-                    bail!("请输入有效的搜索关键词");
-                }
-                return Ok(vec!["search", value]);
-            }
             Self::Install => "install",
             Self::Update => "update",
             Self::Reset => "reset",
@@ -571,9 +710,9 @@ impl Capture {
     }
 }
 
-pub fn objects(root: &Path, operation: Operation, query: &str) -> Result<(Vec<ObjectRow>, String)> {
-    let args = operation.arguments(query)?;
-    let (value, details) = invoke_json(root, &args, false)?;
+/// 读取已安装软件的最新版本；只跑一次 `scoop status --local`。
+pub fn status(root: &Path) -> Result<(Vec<ObjectRow>, String)> {
+    let (value, details) = invoke_json(root, &["status", "--local"], false)?;
     let rows = value
         .as_array()
         .context("Scoop 返回了无法识别的对象格式")?
@@ -586,12 +725,7 @@ pub fn objects(root: &Path, operation: Operation, query: &str) -> Result<(Vec<Ob
             }
             Some(ObjectRow {
                 name: name.to_owned(),
-                latest: if operation == Operation::Status {
-                    field("Latest Version")
-                } else {
-                    field("Version")
-                }
-                .to_owned(),
+                latest: field("Latest Version").to_owned(),
                 source: field("Source").to_owned(),
                 note: [
                     field("Info"),
@@ -662,11 +796,10 @@ pub fn execute_many_stream(
         };
         if let Some(row) = rows.get_mut(index) {
             row.note = if result["Info"] == "0" {
-                "已完成"
+                "已完成".into()
             } else {
-                "失败，查看命令输出"
-            }
-            .into();
+                classify_failure(&details).to_owned()
+            };
         }
     }
     Ok((rows, details))
@@ -700,6 +833,514 @@ pub fn buckets(root: &Path) -> Result<Vec<ObjectRow>> {
             })
         })
         .collect())
+}
+
+/// 缓存目录：优先取 Scoop 配置里的自定义 `cache_path`（绝对路径），否则回退 `<root>/cache`。
+pub fn cache_dir(root: &Path) -> PathBuf {
+    config_value(root, "cache_path")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| root.join("cache"))
+}
+
+/// 读取 Scoop 持久化配置文件中的字符串字段；配置缺失或类型不符时返回 `None`。
+fn config_value(root: &Path, key: &str) -> Option<String> {
+    let raw = fs::read_to_string(root.join("config").join("scoop-config.json")).ok()?;
+    let value: Value = serde_json::from_str(&raw).ok()?;
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// `scoop checkup` 体检结果：一行一条，`ok` 为通过/提示，否则为待处理问题。
+#[derive(Clone, Debug)]
+pub struct CheckupLine {
+    pub ok: bool,
+    pub text: String,
+}
+
+/// 运行环境体检：返回逐条诊断（缺 7zip/git/aria2、PATH、依赖等），原始输出留作明细。
+pub fn checkup(root: &Path) -> Result<Vec<CheckupLine>> {
+    let (_, details) = invoke_json(root, &["checkup"], false)?;
+    Ok(details
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let lower = line.to_ascii_lowercase();
+            let ok = !(lower.contains("warn")
+                || lower.contains("missing")
+                || lower.contains("error")
+                || lower.contains("not found")
+                || lower.contains("建议"));
+            CheckupLine {
+                ok,
+                text: line.to_owned(),
+            }
+        })
+        .collect())
+}
+
+/// `scoop export`：把已安装包导出为 `name` 或 `name@version` 引用清单。
+pub fn export_list(root: &Path) -> Result<Vec<String>> {
+    let (value, _) = invoke_json(root, &["export"], false)?;
+    let rows = value
+        .as_array()
+        .context("Scoop 导出格式无法识别")?
+        .iter()
+        .filter_map(|row| {
+            let name = row["Name"].as_str()?;
+            if name.is_empty() {
+                return None;
+            }
+            let version = row["Version"].as_str().unwrap_or_default();
+            Some(if version.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}@{version}")
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut rows = rows;
+    rows.sort();
+    rows.dedup();
+    Ok(rows)
+}
+
+/// 从导入文件内容解析包引用：支持 JSON 数组（`[{"Name":..,"Version":..}]`）或纯文本每行一个 `name[@version]`。
+pub fn parse_import_content(content: &str) -> Vec<String> {
+    if let Ok(value) = serde_json::from_str::<Value>(content) {
+        let from_json: Vec<String> = match &value {
+            Value::Array(items) => items
+                .iter()
+                .filter_map(|row| {
+                    let name = row["Name"].as_str()?;
+                    let version = row["Version"].as_str().unwrap_or_default();
+                    Some(if version.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{name}@{version}")
+                    })
+                })
+                .collect(),
+            Value::Object(_) => {
+                let name = value["Name"].as_str().unwrap_or_default();
+                let version = value["Version"].as_str().unwrap_or_default();
+                if name.is_empty() {
+                    Vec::new()
+                } else if version.is_empty() {
+                    vec![name.to_owned()]
+                } else {
+                    vec![format!("{name}@{version}")]
+                }
+            }
+            _ => Vec::new(),
+        };
+        if !from_json.is_empty() {
+            return from_json;
+        }
+    }
+    content
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .flat_map(|line| line.split([',', '，', ';', '，', '\t', ' ']))
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// 按日志关键词把粗粒度失败归因为可操作的提示；无法判定时回退到通用失败话术。
+pub fn classify_failure(log: &str) -> &'static str {
+    let lower = log.to_ascii_lowercase();
+    if lower.contains("hash") || lower.contains("checksum") || lower.contains("校验") {
+        "下载校验失败：哈希不匹配，请检查网络后重试"
+    } else if lower.contains("timeout")
+        || lower.contains("timed out")
+        || lower.contains("超时")
+    {
+        "网络超时：下载中断，请稍后重试"
+    } else if lower.contains("being used")
+        || lower.contains("locked")
+        || lower.contains("占用")
+        || lower.contains("denied")
+    {
+        "文件被占用：请关闭相关程序后重试"
+    } else if lower.contains("7zip")
+        || lower.contains("git")
+        || lower.contains("missing dependency")
+        || lower.contains("依赖")
+    {
+        "缺少依赖组件：可运行环境体检查看缺失项"
+    } else {
+        "操作失败，详见命令输出"
+    }
+}
+
+/// 扫描下载缓存：返回 `(总字节数, 文件数)`。
+pub fn cache_scan(root: &Path) -> (u64, usize) {
+    let dir = cache_dir(root);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return (0, 0);
+    };
+    let mut total = 0u64;
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        total += meta.len();
+        count += 1;
+    }
+    (total, count)
+}
+
+/// 清理下载缓存：`package` 为 `None` 时清空全部，否则删除文件名前缀匹配的条目。
+/// 返回 `(释放字节数, 删除文件数)`。
+pub fn cache_clean(root: &Path, package: Option<&str>) -> (u64, usize) {
+    let dir = cache_dir(root);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return (0, 0);
+    };
+    let prefix = package.map(|pkg| pkg.to_ascii_lowercase());
+    let mut freed = 0u64;
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let matches = match &prefix {
+            None => true,
+            Some(prefix) => name.to_ascii_lowercase().starts_with(prefix.as_str()),
+        };
+        if matches && fs::remove_file(entry.path()).is_ok() {
+            freed += meta.len();
+            removed += 1;
+        }
+    }
+    (freed, removed)
+}
+
+/// 本地软件源索引：直接读 `buckets/*/bucket/*.json` 清单，不启子进程、不联网，
+/// 输入即出结果；安装与版本管理仍交由 Scoop 执行。
+pub mod index {
+    use super::*;
+
+    /// 单次搜索的结果上限：再往后用户也不会翻，排序后直接截断。
+    pub const LIMIT: usize = 300;
+
+    #[derive(Clone, Debug)]
+    pub struct Package {
+        pub name: String,
+        pub version: String,
+        pub bucket: String,
+        pub summary: String,
+        /// 预先折叠大小写的名称与说明，避免每次按键都重新分配。
+        lower_name: String,
+        lower_summary: String,
+    }
+
+    impl Package {
+        fn new(name: String, version: String, bucket: String, summary: String) -> Self {
+            Self {
+                lower_name: name.to_ascii_lowercase(),
+                lower_summary: summary.to_ascii_lowercase(),
+                name,
+                version,
+                bucket,
+                summary,
+            }
+        }
+
+        /// 安装目标：`bucket/name`，与 `scoop install` 的写法一致。
+        pub fn target(&self) -> String {
+            format!("{}/{}", self.bucket, self.name)
+        }
+
+        fn score(&self, tokens: &[&str]) -> Option<u32> {
+            let mut total = 0;
+            for token in tokens {
+                total += if *token == self.lower_name {
+                    120
+                } else if self.lower_name.starts_with(token) {
+                    100
+                } else if self
+                    .lower_name
+                    .split(|ch: char| !ch.is_ascii_alphanumeric())
+                    .any(|word| word.starts_with(token))
+                {
+                    // 连字符、下划线切开的分段命中也算强匹配（`lts` → `nodejs-lts`）。
+                    90
+                } else if self.lower_name.contains(token) {
+                    80
+                } else if self.bucket.eq_ignore_ascii_case(token) {
+                    60
+                } else if self.lower_summary.contains(token) {
+                    35
+                } else {
+                    return None;
+                };
+            }
+            Some(total)
+        }
+    }
+
+    #[derive(Default, Clone, Debug)]
+    pub struct Index {
+        packages: Vec<Package>,
+        buckets: usize,
+    }
+
+    /// 单个清单文件的指纹与解析结果。
+    ///
+    /// `reused` 表示本次扫描直接命中了缓存：调用方据此判断是否需要回写数据库，
+    /// 没变化的启动因此一次写库都不做。
+    #[derive(Clone, Debug)]
+    pub struct Manifest {
+        pub path: String,
+        pub size: u64,
+        pub mtime: i64,
+        pub name: String,
+        pub version: String,
+        pub bucket: String,
+        pub summary: String,
+        pub reused: bool,
+    }
+
+    /// 清单缓存行的形状：`(大小, 修改时间, 名称, 版本, 来源, 说明)`。
+    pub type CachedManifest = (u64, i64, String, String, String, String);
+
+    /// 来源目录缓存行的形状：`(目录时间戳, 清单条数, 统计时间)`。
+    pub type CachedBucket = (i64, usize, i64);
+
+    /// 一次扫描的结果：解析出的清单 + 实际参与的来源个数。
+    #[derive(Default, Debug)]
+    pub struct Scan {
+        pub manifests: Vec<Manifest>,
+        pub buckets: usize,
+        /// 每个来源目录的指纹：`(目录路径, 目录时间戳, 清单条数)`，供下次整源跳过枚举。
+        pub stamps: Vec<(String, i64, usize)>,
+    }
+
+    impl Index {
+        /// 无缓存扫描：测试专用，等价于「缓存全未命中」的那一次。
+        #[cfg(test)]
+        pub fn build(root: &Path) -> Self {
+            Self::from_scan(scan_manifests(root, &HashMap::new(), &HashMap::new()))
+        }
+
+        pub fn from_scan(scan: Scan) -> Self {
+            let mut packages: Vec<Package> = scan
+                .manifests
+                .into_iter()
+                .map(|manifest| {
+                    Package::new(
+                        manifest.name,
+                        manifest.version,
+                        manifest.bucket,
+                        manifest.summary,
+                    )
+                })
+                .collect();
+            packages.sort_unstable_by(|a, b| {
+                a.name
+                    .cmp(&b.name)
+                    .then_with(|| bucket_rank(&a.bucket).cmp(&bucket_rank(&b.bucket)))
+            });
+            Self {
+                packages,
+                buckets: scan.buckets,
+            }
+        }
+
+        pub fn len(&self) -> usize {
+            self.packages.len()
+        }
+
+        pub fn buckets(&self) -> usize {
+            self.buckets
+        }
+
+        /// 关键词需全部命中；按命中强度排序，同级时官方源优先、再按名称。
+        pub fn search(&self, query: &str) -> Vec<Package> {
+            let query = query.trim().to_ascii_lowercase();
+            if query.is_empty() {
+                return Vec::new();
+            }
+            let tokens: Vec<&str> = query.split_whitespace().collect();
+            let mut hits: Vec<(u32, &Package)> = self
+                .packages
+                .iter()
+                .filter_map(|package| package.score(&tokens).map(|score| (score, package)))
+                .collect();
+            hits.sort_unstable_by(|(a, a_package), (b, b_package)| {
+                b.cmp(a)
+                    .then_with(|| {
+                        bucket_rank(&a_package.bucket).cmp(&bucket_rank(&b_package.bucket))
+                    })
+                    .then_with(|| a_package.name.cmp(&b_package.name))
+            });
+            hits.into_iter()
+                .take(LIMIT)
+                .map(|(_, package)| package.clone())
+                .collect()
+        }
+    }
+
+    /// 扫描全部分组清单；单个清单损坏只跳过该项，不影响整体可用。
+    ///
+    /// 命中 `cached` 的清单只做一次 stat 比对，不读文件、不解析 JSON——这是
+    /// 第二次启动几乎瞬间出结果的关键；`reused` 为假的条目才需要调用方回写。
+    pub fn scan_manifests(
+        root: &Path,
+        cached: &HashMap<String, CachedManifest>,
+        buckets_cache: &HashMap<String, CachedBucket>,
+    ) -> Scan {
+        let mut buckets: Vec<(String, PathBuf)> = fs::read_dir(root.join("buckets"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| {
+                let name = entry.file_name().to_str()?.to_owned();
+                Some((name, entry.path().join("bucket")))
+            })
+            .collect();
+        // `main` 在前：同名包优先展示官方源版本，其余按名称稳定排序。
+        buckets.sort_unstable_by(|(a, _), (b, _)| {
+            bucket_rank(a).cmp(&bucket_rank(b)).then_with(|| a.cmp(b))
+        });
+
+        // 按来源把缓存行分好组：整源命中时一次性还原，不必逐文件比对。
+        let mut by_bucket: HashMap<&str, Vec<(&String, &CachedManifest)>> = HashMap::new();
+        for (path, entry) in cached {
+            by_bucket.entry(entry.4.as_str()).or_default().push((path, entry));
+        }
+
+        let mut scan = Scan::default();
+        for (bucket, dir) in buckets {
+            // 名字不合法的源装不上，直接不参与搜索，避免点了才报错。
+            if !is_bucket_name(&bucket) {
+                continue;
+            }
+            // 目录时间戳一变，说明有清单被增删改名，整个源才需要重新枚举。
+            let dir_key = dir.to_string_lossy().into_owned();
+            let stamp = fs::metadata(&dir).ok().map(|meta| mtime_millis(&meta));
+            let rows = by_bucket.get(bucket.as_str());
+            if let (Some(stamp), Some(rows)) = (stamp, rows)
+                && let Some((cached_stamp, cached_rows, _)) = buckets_cache.get(&dir_key)
+                && *cached_stamp == stamp
+                && *cached_rows == rows.len()
+            {
+                scan.buckets += 1;
+                let mut restored: Vec<Manifest> = rows
+                    .iter()
+                    .map(|(path, (size, mtime, name, version, bucket, summary))| Manifest {
+                        path: (*path).clone(),
+                        size: *size,
+                        mtime: *mtime,
+                        name: name.clone(),
+                        version: version.clone(),
+                        bucket: bucket.clone(),
+                        summary: summary.clone(),
+                        reused: true,
+                    })
+                    .collect();
+                restored.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+                scan.stamps.push((dir_key, stamp, restored.len()));
+                scan.manifests.extend(restored);
+                continue;
+            }
+            let Ok(files) = fs::read_dir(&dir) else {
+                continue;
+            };
+            scan.buckets += 1;
+            let before = scan.manifests.len();
+
+            for file in files.flatten() {
+                let path = file.path();
+                if !path.is_file() {
+                    continue;
+                }
+                if !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                {
+                    continue;
+                }
+                let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                    continue;
+                };
+                if !is_bucket_name(name) {
+                    continue;
+                }
+                // 目录枚举已经带回大小与时间，命中缓存时全程不额外开文件。
+                let Ok(meta) = file.metadata() else { continue };
+                let (size, mtime) = (meta.len(), mtime_millis(&meta));
+                let path_key = path.to_string_lossy().into_owned();
+                if let Some((c_size, c_mtime, c_name, c_version, c_bucket, c_summary)) =
+                    cached.get(&path_key)
+                {
+                    if *c_size == size && *c_mtime == mtime {
+                        scan.manifests.push(Manifest {
+                            path: path_key,
+                            size,
+                            mtime,
+                            name: c_name.clone(),
+                            version: c_version.clone(),
+                            bucket: c_bucket.clone(),
+                            summary: c_summary.clone(),
+                            reused: true,
+                        });
+                        continue;
+                    }
+                }
+                let Ok(raw) = fs::read(&path) else { continue };
+                // 清单偶尔带 UTF-8 BOM，直接解析会整体失败。
+                let raw = raw.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&raw);
+                let Ok(value) = serde_json::from_slice::<Value>(raw) else {
+                    continue;
+                };
+                let text = |key: &str| {
+                    value
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned()
+                };
+                scan.manifests.push(Manifest {
+                    path: path_key,
+                    size,
+                    mtime,
+                    name: name.to_owned(),
+                    version: text("version"),
+                    bucket: bucket.clone(),
+                    summary: text("description"),
+                    reused: false,
+                });
+            }
+            if let Some(stamp) = stamp {
+                scan.stamps
+                    .push((dir_key, stamp, scan.manifests.len() - before));
+            }
+        }
+        scan
+    }
+
+    fn bucket_rank(name: &str) -> u8 {
+        match name {
+            "main" => 0,
+            "extras" => 1,
+            "versions" => 2,
+            _ => 3,
+        }
+    }
 }
 
 pub const CONFIG_FIELDS: &[&str] = &[
@@ -1144,18 +1785,13 @@ switch ($args[0]) {
         Write-Output 'diagnostic message'
         [PSCustomObject]@{ Name='python'; 'Installed Version'='3.12'; 'Latest Version'='3.13'; 'Missing Dependencies'=@('a', 'b') }
     }
-    'search' {
-        if ($args.Count -ne 2 -or $args[1] -ne 'python 3') { exit 7 }
-        Write-Warning 'No matches found.'
-        exit 1
-    }
     'config' { [PSCustomObject]@{ url_replace=$false; 'aria2-options'=@('--quiet=true') } }
     'bucket' { exit 2 }
     'update' { if ($args[1] -eq 'bad') { exit 7 }; Write-Output 'done' }
     default { exit 7 }
 }
 "#).unwrap();
-        let (rows, log) = objects(root, Operation::Status, "").unwrap();
+        let (rows, log) = status(root).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].name, "python");
         assert_eq!(rows[0].latest, "3.13");
@@ -1163,12 +1799,6 @@ switch ($args[0]) {
         assert!(log.contains("diagnostic message"));
         assert!(!log.contains("CLIXML"));
         assert!(!log.contains("module preparation"));
-        assert!(
-            objects(root, Operation::Search, "python 3")
-                .unwrap()
-                .0
-                .is_empty()
-        );
         assert!(buckets(root).unwrap().is_empty());
         let config = configured_values(root).unwrap();
         assert_eq!(config["url_replace"], false);
@@ -1244,5 +1874,144 @@ switch ($args[0]) {
         assert_eq!(versions[0].families, ["Python"]);
         assert_eq!(versions[0].env, Env::Python);
         assert_eq!(versions[0].bucket, "main");
+    }
+
+    #[test]
+    fn manifest_index_ranks_exact_names_and_reads_descriptions() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        for (bucket, app, body) in [
+            (
+                "extras",
+                "python-launcher",
+                r#"{"version":"1.0","description":"Launch Python tools"}"#,
+            ),
+            (
+                "main",
+                "python",
+                r#"{"version":"3.13","description":"A programming language"}"#,
+            ),
+            ("extras", "broken", "{\"version\":"),
+        ] {
+            let dir = root.join("buckets").join(bucket).join("bucket");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{app}.json")), body).unwrap();
+        }
+        let catalog = index::Index::build(root);
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog.buckets(), 2);
+
+        let hits = catalog.search("python");
+        assert_eq!(hits[0].name, "python");
+        assert_eq!(hits[0].target(), "main/python");
+        assert_eq!(hits[0].version, "3.13");
+        assert_eq!(hits[1].name, "python-launcher");
+        // 说明文字也参与匹配，但权重低于包名。
+        assert!(
+            catalog
+                .search("programming")
+                .iter()
+                .any(|hit| hit.name == "python")
+        );
+        assert!(catalog.search("no-such-package").is_empty());
+        assert!(catalog.search("  ").is_empty());
+    }
+
+    #[test]
+    fn second_scan_reuses_every_manifest_and_detects_edits() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("buckets").join("main").join("bucket");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("git.json"), r#"{"version":"2.51"}"#).unwrap();
+
+        let first = index::scan_manifests(root, &HashMap::new(), &HashMap::new());
+        assert_eq!(first.manifests.len(), 1);
+        assert!(!first.manifests[0].reused);
+
+        let cached: HashMap<String, index::CachedManifest> = first
+            .manifests
+            .iter()
+            .map(|manifest| {
+                (
+                    manifest.path.clone(),
+                    (
+                        manifest.size,
+                        manifest.mtime,
+                        manifest.name.clone(),
+                        manifest.version.clone(),
+                        manifest.bucket.clone(),
+                        manifest.summary.clone(),
+                    ),
+                )
+            })
+            .collect();
+        let second = index::scan_manifests(root, &cached, &HashMap::new());
+        assert!(second.manifests[0].reused);
+
+        // 改写清单后大小/时间变化，缓存必须失效，读到新版本号。
+        fs::write(
+            dir.join("git.json"),
+            r#"{"version":"2.52","description":"新版"}"#,
+        )
+        .unwrap();
+        let third = index::scan_manifests(root, &cached, &HashMap::new());
+        assert!(!third.manifests[0].reused);
+        assert_eq!(third.manifests[0].version, "2.52");
+    }
+
+    #[test]
+    fn bucket_stamp_restores_whole_source_and_notices_new_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = root.join("buckets").join("main").join("bucket");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("git.json"), r#"{"version":"2.51"}"#).unwrap();
+        fs::write(dir.join("7zip.json"), r#"{"version":"24.09"}"#).unwrap();
+
+        let first = index::scan_manifests(root, &HashMap::new(), &HashMap::new());
+        assert_eq!(first.manifests.len(), 2);
+        assert_eq!(first.stamps.len(), 1);
+        assert_eq!(first.stamps[0].2, 2);
+        assert!(first.manifests.iter().all(|manifest| !manifest.reused));
+
+        let cached: HashMap<String, index::CachedManifest> = first
+            .manifests
+            .iter()
+            .map(|manifest| {
+                (
+                    manifest.path.clone(),
+                    (
+                        manifest.size,
+                        manifest.mtime,
+                        manifest.name.clone(),
+                        manifest.version.clone(),
+                        manifest.bucket.clone(),
+                        manifest.summary.clone(),
+                    ),
+                )
+            })
+            .collect();
+        let stamps: HashMap<String, index::CachedBucket> = first
+            .stamps
+            .iter()
+            .map(|(path, stamp, rows)| (path.clone(), (*stamp, *rows, 0)))
+            .collect();
+
+        let second = index::scan_manifests(root, &cached, &stamps);
+        assert_eq!(second.manifests.len(), 2);
+        assert!(second.manifests.iter().all(|manifest| manifest.reused));
+        assert_eq!(second.buckets, 1);
+
+        // 新增清单会改动目录时间戳，整源缓存必须失效并看到新包。
+        fs::write(dir.join("ripgrep.json"), r#"{"version":"14.1"}"#).unwrap();
+        let third = index::scan_manifests(root, &cached, &stamps);
+        assert_eq!(third.manifests.len(), 3);
+        assert!(
+            third
+                .manifests
+                .iter()
+                .any(|manifest| manifest.name == "ripgrep" && !manifest.reused)
+        );
     }
 }

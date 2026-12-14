@@ -3,9 +3,11 @@
 mod assets;
 mod autostart;
 mod catalog;
+mod clock;
 mod diagnostics;
 mod hotkey;
 mod launch;
+mod notify;
 mod resources;
 mod scoop;
 mod single_instance;
@@ -14,8 +16,7 @@ mod tray;
 mod view;
 
 use gpui::{
-    App, AppContext, Application, Bounds, Image, ImageFormat, WindowBounds, WindowOptions, point,
-    px, size,
+    App, AppContext, Bounds, Image, ImageFormat, WindowBounds, WindowOptions, point, px, size,
 };
 use gpui_component::{Root, WindowExt};
 use std::sync::{Arc, LazyLock};
@@ -53,12 +54,15 @@ fn main() {
     }
     diagnostics::init();
     diagnostics::info(concat!("SuperBay ", env!("CARGO_PKG_VERSION"), " 启动"));
-    Application::new()
+    gpui_platform::application()
         .with_assets(assets::Assets)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
+            // Windows 通知中心按 AppUserModelID 归档通知，缺了这个身份，
+            // 长任务完成后的系统通知会显示成裸进程名甚至被丢弃。
+            cx.set_app_identity("com.superbay.launcher", "SuperBay");
             view::bind_keys(cx);
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
@@ -104,7 +108,7 @@ fn main() {
                     }),
                     ..Default::default()
                 },
-                |window, cx| {
+                move |window, cx| {
                     if start_minimized {
                         tray::hide(window);
                     }
@@ -145,6 +149,26 @@ fn main() {
                         // Do not strand the user without a window when the tray failed.
                         tray::reveal(window);
                     }
+                    let notice_workspace = workspace.clone();
+                    let notice_window = window.window_handle();
+                    cx.on_system_notification_response(move |response, cx| {
+                        // 只认自己投递的通知（tag 以 superbay 开头），点击即召回窗口。
+                        if !response.tag.starts_with("superbay") {
+                            return;
+                        }
+                        // 动作按钮「打开环境管理」直接落到面板，点通知本体只召回窗口。
+                        let hub = response.action_id.as_deref() == Some(notify::OPEN_HUB);
+                        let _ = notice_window.update(cx, |_, window, cx| {
+                            tray::reveal(window);
+                            window.activate_window();
+                            let _ = notice_workspace.update(cx, |workspace, cx| {
+                                workspace.summon(window, cx);
+                                if hub {
+                                    workspace.open_tray_hub(window, cx);
+                                }
+                            });
+                        });
+                    });
                     let tray_workspace = workspace.clone();
                     window
                         .spawn(cx, async move |cx| {
@@ -153,6 +177,12 @@ fn main() {
                                     tray::Event::Show => {
                                         let _ = tray_workspace.update(cx, |workspace, cx| {
                                             workspace.summon(window, cx)
+                                        });
+                                    }
+                                    tray::Event::Hub => {
+                                        let _ = tray_workspace.update(cx, |workspace, cx| {
+                                            workspace.summon(window, cx);
+                                            workspace.open_tray_hub(window, cx);
                                         });
                                     }
                                     tray::Event::Settings => {
@@ -224,10 +254,16 @@ fn main() {
                     root
                 },
             );
-            if let Err(error) = result {
-                diagnostics::error(format!("无法创建主窗口 · {error}"));
-                view::report_startup_error(&error.to_string());
-                cx.quit();
-            }
+            cx.spawn(async move |cx| {
+                if let Err(error) = result.await {
+                    diagnostics::error(format!("无法创建主窗口 · {error:#}"));
+                    let message = format!("{error:#}");
+                    cx.update(|cx| {
+                        view::report_startup_error(&message);
+                        cx.quit();
+                    });
+                }
+            })
+            .detach();
         });
 }

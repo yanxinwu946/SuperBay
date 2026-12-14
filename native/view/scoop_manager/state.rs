@@ -9,18 +9,45 @@ use std::{
     rc::Rc,
 };
 
-use chrono::{DateTime, Local};
+use crate::clock::LocalTime;
+use gpui::WeakEntity;
 
-use crate::scoop::{Operation, Version};
+use crate::{
+    scoop::{Operation, Version},
+    view::Workspace,
+};
 
 pub(crate) const MAX_ACTIVITIES: usize = 20;
 pub(crate) const LOG_LIMIT: usize = 18_000;
+
+#[derive(Clone)]
+pub(crate) struct BoundTool {
+    /// 工具条目名。
+    pub(crate) name: String,
+    /// 绑定的运行时族（Python / Java / Node …）。
+    pub(crate) family: String,
+    /// 钉住的具体版本；空表示未指定版本。
+    pub(crate) version: String,
+}
+
+/// 包名 → 绑定到它的工具清单（反向索引，打开窗口时由父工作区算好传入）。
+pub(crate) type BoundMap = HashMap<String, Vec<BoundTool>>;
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(crate) enum Pane {
     #[default]
     Inventory,
     Results,
+}
+
+/// 列表排序方式：默认按包名，其余按体积 / 版本数 / 最近安装。
+#[derive(Clone, Copy, Eq, PartialEq, Default)]
+pub(crate) enum Sort {
+    #[default]
+    Name,
+    Size,
+    Versions,
+    Recent,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -38,8 +65,8 @@ pub(crate) struct Mark {
 pub(crate) struct Activity {
     pub(crate) id: u64,
     pub(crate) title: String,
-    pub(crate) started: DateTime<Local>,
-    pub(crate) finished: Option<DateTime<Local>>,
+    pub(crate) started: LocalTime,
+    pub(crate) finished: Option<LocalTime>,
     pub(crate) state: TaskState,
     pub(crate) done: usize,
     pub(crate) total: usize,
@@ -57,7 +84,7 @@ impl Manager {
             id,
             title: title.into(),
             total: targets.len().max(1),
-            started: Local::now(),
+            started: LocalTime::now(),
             finished: None,
             state: TaskState::Running,
             done: 0,
@@ -89,7 +116,7 @@ impl Manager {
     ) {
         if let Some(activity) = self.activity_mut(id) {
             activity.state = state;
-            activity.finished = Some(Local::now());
+            activity.finished = Some(LocalTime::now());
             activity.done = activity.total;
             activity.summary = summary;
             activity.failed = failed;
@@ -119,6 +146,20 @@ pub(crate) struct Manager {
     pub(crate) favorites: HashSet<String>,
     /// 当前展开内联详情的软件包名。
     pub(crate) expanded: Option<String>,
+    /// 主工作区弱引用：任务进度要回写到托盘提示与窗口标题。
+    pub(crate) owner: Option<WeakEntity<Workspace>>,
+    /// 软件源清单的本地索引；与根目录一起保存，换根目录即视为过期。
+    pub(crate) index: Option<Rc<crate::scoop::index::Index>>,
+    pub(crate) index_root: Option<PathBuf>,
+    pub(crate) index_busy: bool,
+    /// 搜索页勾选待安装的目标（`bucket/name`）。
+    pub(crate) install_queue: HashSet<String>,
+    /// 搜索页键盘光标所在的目标。
+    pub(crate) cursor: Option<String>,
+    /// 列表排序方式。
+    pub(crate) sort: Sort,
+    /// 按软件源过滤；`None` 表示全部。
+    pub(crate) bucket: Option<String>,
 }
 
 /// 截断超长日志，按字符边界裁剪并加上省略前缀。

@@ -81,14 +81,12 @@ impl AssetSource for Assets {
         if let Some((_, bytes)) = BUNDLED.iter().find(|(name, _)| *name == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
-        gpui_component_assets::Assets.load(path)
+        gpui_kit_assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut entries: Vec<SharedString> = gpui_component_assets::Assets
-            .list(path)?
-            .into_iter()
-            .collect();
+        let mut entries: Vec<SharedString> =
+            gpui_kit_assets::Assets.list(path)?.into_iter().collect();
         for (name, _) in BUNDLED {
             let dir = name.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
             if dir == path && !entries.iter().any(|entry| entry.as_ref() == *name) {
