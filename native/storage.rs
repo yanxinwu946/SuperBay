@@ -424,8 +424,20 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
-    temporary.persist(path)?;
-    Ok(())
+    // 杀软与索引器会短暂持有刚写好的临时文件，改名偶发被拒；退让几次再放弃。
+    let mut attempt = 0;
+    let mut temporary = temporary;
+    loop {
+        match temporary.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) if attempt < 8 => {
+                attempt += 1;
+                temporary = error.file;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => return Err(error.error.into()),
+        }
+    }
 }
 
 /// A process-wide pool keeps one SQLite connection per database file.
@@ -469,8 +481,7 @@ impl Store {
         // WAL avoids blocking readers while a launch record is written, and
         // NORMAL keeps those small UI writes from forcing an fsync each time.
         connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
-        let version: i64 =
-            connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version != SCHEMA_VERSION {
             Self::rebuild(&mut connection, path, version)?;
         }
@@ -596,9 +607,8 @@ impl Store {
     /// 全部清单缓存行，按清单绝对路径索引。
     pub fn scoop_manifests(&self) -> Result<HashMap<String, CachedManifest>> {
         let connection = self.connection();
-        let mut statement = connection.prepare(
-            "SELECT path,size,mtime,name,version,bucket,summary FROM scoop_manifest",
-        )?;
+        let mut statement = connection
+            .prepare("SELECT path,size,mtime,name,version,bucket,summary FROM scoop_manifest")?;
         let rows = statement.query_map([], |row| {
             let size: i64 = row.get(1)?;
             Ok((
@@ -679,12 +689,7 @@ impl Store {
             )?;
             let measured_at = unix_seconds();
             for row in rows {
-                statement.execute(params![
-                    row.path,
-                    row.stamp,
-                    row.bytes as i64,
-                    measured_at
-                ])?;
+                statement.execute(params![row.path, row.stamp, row.bytes as i64, measured_at])?;
             }
         }
         transaction.commit()?;
@@ -1078,7 +1083,9 @@ mod tests {
             bytes: 4096,
             reused: false,
         };
-        store.replace_scoop_sizes(std::slice::from_ref(&row)).unwrap();
+        store
+            .replace_scoop_sizes(std::slice::from_ref(&row))
+            .unwrap();
         let sizes = store.scoop_sizes().unwrap();
         let (stamp, bytes, measured_at) = sizes.get(&row.path).unwrap();
         assert_eq!(*stamp, 42);

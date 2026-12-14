@@ -376,12 +376,7 @@ pub(crate) fn perform(
 }
 
 /// 首屏库存出现后，在后台递归统计各版本体积并回填，不阻塞列表渲染。
-fn spawn_size_pass(
-    state: Entity<Manager>,
-    root: PathBuf,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn spawn_size_pass(state: Entity<Manager>, root: PathBuf, window: &mut Window, cx: &mut App) {
     let task = cx
         .background_executor()
         .spawn(async move { super::cache::sizes(&root) });

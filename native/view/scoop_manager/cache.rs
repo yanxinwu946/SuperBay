@@ -67,7 +67,9 @@ pub(super) fn index(root: &Path, fresh: bool) -> Index {
     let manifests_dirty = scan.manifests.len() != cached.len()
         || scan.manifests.iter().any(|manifest| !manifest.reused);
     let buckets_dirty = scan.stamps.len() != bucket_count;
-    if (manifests_dirty || buckets_dirty) && let Some(store) = &store {
+    if (manifests_dirty || buckets_dirty)
+        && let Some(store) = &store
+    {
         if manifests_dirty {
             let _ = store.replace_scoop_manifests(&scan.manifests);
         }

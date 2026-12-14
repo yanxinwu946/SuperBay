@@ -254,9 +254,7 @@ impl HubView {
                             Input::new(&self.search_query)
                                 .w_full()
                                 .cleanable(true)
-                                .prefix(
-                                    Icon::new(IconName::Search).xsmall().text_color(muted),
-                                ),
+                                .prefix(Icon::new(IconName::Search).xsmall().text_color(muted)),
                         ),
                     )
                     .child(

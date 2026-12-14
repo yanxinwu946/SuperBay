@@ -21,7 +21,17 @@ use crate::{scoop, view::Workspace};
 
 gpui::actions!(
     scoop_window,
-    [CloseManager, FindPackage, RefreshPackages, MoveUp, MoveDown, ToggleCheck, ToggleDetail, UninstallRow, FocusFilter]
+    [
+        CloseManager,
+        FindPackage,
+        RefreshPackages,
+        MoveUp,
+        MoveDown,
+        ToggleCheck,
+        ToggleDetail,
+        UninstallRow,
+        FocusFilter
+    ]
 );
 
 impl Workspace {
@@ -64,10 +74,10 @@ impl Workspace {
                         .entry(package.to_owned())
                         .or_default()
                         .push(BoundTool {
-                        name: entry.name.clone(),
-                        family: family.clone(),
-                        version: version.to_owned(),
-                    });
+                            name: entry.name.clone(),
+                            family: family.clone(),
+                            version: version.to_owned(),
+                        });
                 }
                 !versions.is_empty()
             })

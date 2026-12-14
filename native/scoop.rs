@@ -484,12 +484,12 @@ pub fn collect_sizes(root: &Path, cached: &HashMap<String, CachedSize>) -> Vec<S
                     let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
                         continue;
                     };
-                    let Ok(versions) = fs::read_dir(&dir) else {
+                    let Ok(versions) = fs::read_dir(dir) else {
                         continue;
                     };
                     for version in versions.flatten() {
                         let value = version.file_name().to_string_lossy().into_owned();
-                        if value.eq_ignore_ascii_case("current") || !valid_segment(&value) {
+                        if value.eq_ignore_ascii_case("current") || !valid_segment(value.as_str()) {
                             continue;
                         }
                         if !version.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -847,10 +847,7 @@ pub fn cache_dir(root: &Path) -> PathBuf {
 fn config_value(root: &Path, key: &str) -> Option<String> {
     let raw = fs::read_to_string(root.join("config").join("scoop-config.json")).ok()?;
     let value: Value = serde_json::from_str(&raw).ok()?;
-    value
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 /// `scoop checkup` 体检结果：一行一条，`ok` 为通过/提示，否则为待处理问题。
@@ -957,10 +954,7 @@ pub fn classify_failure(log: &str) -> &'static str {
     let lower = log.to_ascii_lowercase();
     if lower.contains("hash") || lower.contains("checksum") || lower.contains("校验") {
         "下载校验失败：哈希不匹配，请检查网络后重试"
-    } else if lower.contains("timeout")
-        || lower.contains("timed out")
-        || lower.contains("超时")
-    {
+    } else if lower.contains("timeout") || lower.contains("timed out") || lower.contains("超时") {
         "网络超时：下载中断，请稍后重试"
     } else if lower.contains("being used")
         || lower.contains("locked")
@@ -1219,7 +1213,10 @@ pub mod index {
         // 按来源把缓存行分好组：整源命中时一次性还原，不必逐文件比对。
         let mut by_bucket: HashMap<&str, Vec<(&String, &CachedManifest)>> = HashMap::new();
         for (path, entry) in cached {
-            by_bucket.entry(entry.4.as_str()).or_default().push((path, entry));
+            by_bucket
+                .entry(entry.4.as_str())
+                .or_default()
+                .push((path, entry));
         }
 
         let mut scan = Scan::default();
@@ -1240,16 +1237,18 @@ pub mod index {
                 scan.buckets += 1;
                 let mut restored: Vec<Manifest> = rows
                     .iter()
-                    .map(|(path, (size, mtime, name, version, bucket, summary))| Manifest {
-                        path: (*path).clone(),
-                        size: *size,
-                        mtime: *mtime,
-                        name: name.clone(),
-                        version: version.clone(),
-                        bucket: bucket.clone(),
-                        summary: summary.clone(),
-                        reused: true,
-                    })
+                    .map(
+                        |(path, (size, mtime, name, version, bucket, summary))| Manifest {
+                            path: (*path).clone(),
+                            size: *size,
+                            mtime: *mtime,
+                            name: name.clone(),
+                            version: version.clone(),
+                            bucket: bucket.clone(),
+                            summary: summary.clone(),
+                            reused: true,
+                        },
+                    )
                     .collect();
                 restored.sort_unstable_by(|a, b| a.path.cmp(&b.path));
                 scan.stamps.push((dir_key, stamp, restored.len()));
@@ -1285,20 +1284,20 @@ pub mod index {
                 let path_key = path.to_string_lossy().into_owned();
                 if let Some((c_size, c_mtime, c_name, c_version, c_bucket, c_summary)) =
                     cached.get(&path_key)
+                    && *c_size == size
+                    && *c_mtime == mtime
                 {
-                    if *c_size == size && *c_mtime == mtime {
-                        scan.manifests.push(Manifest {
-                            path: path_key,
-                            size,
-                            mtime,
-                            name: c_name.clone(),
-                            version: c_version.clone(),
-                            bucket: c_bucket.clone(),
-                            summary: c_summary.clone(),
-                            reused: true,
-                        });
-                        continue;
-                    }
+                    scan.manifests.push(Manifest {
+                        path: path_key,
+                        size,
+                        mtime,
+                        name: c_name.clone(),
+                        version: c_version.clone(),
+                        bucket: c_bucket.clone(),
+                        summary: c_summary.clone(),
+                        reused: true,
+                    });
+                    continue;
                 }
                 let Ok(raw) = fs::read(&path) else { continue };
                 // 清单偶尔带 UTF-8 BOM，直接解析会整体失败。

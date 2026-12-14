@@ -32,12 +32,12 @@ use super::{
     BoundMap, BoundTool, Manager, Sort, TaskState, batch_targets, cell, columns, input_root,
     package_name, perform, version_key,
 };
+use crate::clock::LocalTime;
 use crate::scoop::{self, Env, Operation, Version};
 use crate::view::Workspace;
 use crate::view::button;
 use crate::view::dialogs::{ConfirmDialog, dialog_frame, footer_button};
 use crate::view::icons::{Glyph, glyph};
-use crate::clock::LocalTime;
 
 #[derive(Clone, Copy, Eq, PartialEq, Default)]
 enum Nav {
@@ -136,11 +136,7 @@ fn open_uninstall_dialog(
 }
 
 /// 环境体检结果弹窗：通过项与待处理问题按颜色区分。
-fn open_checkup_dialog(
-    lines: Vec<scoop::CheckupLine>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn open_checkup_dialog(lines: Vec<scoop::CheckupLine>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, cx| {
         let issues = lines.iter().filter(|line| !line.ok).count();
         let body = if lines.is_empty() {
@@ -215,14 +211,12 @@ fn open_export_dialog(list: Vec<String>, window: &mut Window, cx: &mut App) {
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(
-                        footer_button("export-copy", "复制清单")
-                            .outline()
-                            .on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                                window.push_notification("清单已复制到剪贴板", cx);
-                            }),
-                    )
+                    .child(footer_button("export-copy", "复制清单").outline().on_click(
+                        move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                            window.push_notification("清单已复制到剪贴板", cx);
+                        },
+                    ))
                     .child(
                         footer_button("export-save", "保存到文件")
                             .primary()
@@ -235,11 +229,13 @@ fn open_export_dialog(list: Vec<String>, window: &mut Window, cx: &mut App) {
                                     prompt: Some("选择保存目录".into()),
                                 };
                                 let paths = cx.prompt_for_paths(options);
-                                window.spawn(cx, async move |cx| {
-                                    let picked = paths.await;
-                                    let _ = cx.update(|window, cx| {
-                                        if let Ok(Ok(Some(paths))) = picked {
-                                            if let Some(dir) = paths.into_iter().next() {
+                                window
+                                    .spawn(cx, async move |cx| {
+                                        let picked = paths.await;
+                                        let _ = cx.update(|window, cx| {
+                                            if let Ok(Ok(Some(paths))) = picked
+                                                && let Some(dir) = paths.into_iter().next()
+                                            {
                                                 let path = dir.join("superbay-packages.txt");
                                                 match std::fs::write(&path, list.join("\r\n")) {
                                                     Ok(_) => window.push_notification(
@@ -253,9 +249,9 @@ fn open_export_dialog(list: Vec<String>, window: &mut Window, cx: &mut App) {
                                                     ),
                                                 }
                                             }
-                                        }
-                                    });
-                                }).detach();
+                                        });
+                                    })
+                                    .detach();
                             }),
                     ),
             )
@@ -277,12 +273,17 @@ fn open_import_dialog(
             .child(
                 v_flex()
                     .gap_2()
-                    .child(div().text_sm().child("将按清单批量安装以下软件；已安装的版本会由 Scoop 跳过。"))
                     .child(
                         div()
-                            .max_h(px(240.))
-                            .overflow_hidden()
-                            .children(targets.iter().map(|name| div().text_sm().child(name.clone()))),
+                            .text_sm()
+                            .child("将按清单批量安装以下软件；已安装的版本会由 Scoop 跳过。"),
+                    )
+                    .child(
+                        div().max_h(px(240.)).overflow_hidden().children(
+                            targets
+                                .iter()
+                                .map(|name| div().text_sm().child(name.clone())),
+                        ),
                     ),
             )
             .confirm_with("开始安装", move |_, window, cx| {
@@ -316,10 +317,11 @@ fn open_cleanup_dialog(
                 v_flex()
                     .gap_2()
                     .child("将移除该软件的历史版本，仅保留当前版本。")
-                    .child(div().text_sm().child(format!(
-                        "{} · {}",
-                        item.package, item.version
-                    ))),
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("{} · {}", item.package, item.version)),
+                    ),
             )
             .confirm_with("清理", move |_, window, cx| {
                 perform(
@@ -563,11 +565,7 @@ impl HubView {
                         return;
                     };
                     let Ok(content) = std::fs::read_to_string(&path) else {
-                        Workspace::notify_error(
-                            anyhow::anyhow!("无法读取清单文件"),
-                            window,
-                            cx,
-                        );
+                        Workspace::notify_error(anyhow::anyhow!("无法读取清单文件"), window, cx);
                         return;
                     };
                     let targets = scoop::parse_import_content(&content);
@@ -750,7 +748,12 @@ impl HubView {
                     .get(right.package.as_str())
                     .copied()
                     .unwrap_or(1)
-                    .cmp(&version_counts.get(left.package.as_str()).copied().unwrap_or(1))
+                    .cmp(
+                        &version_counts
+                            .get(left.package.as_str())
+                            .copied()
+                            .unwrap_or(1),
+                    )
                     .then(left.package.cmp(&right.package)),
                 Sort::Recent => right
                     .installed_at
@@ -992,10 +995,10 @@ impl HubView {
             return None;
         }
         let manager = self.state.read(cx);
-        if let Some(key) = &manager.selected {
-            if let Some(item) = manager.versions.iter().find(|v| version_key(v) == *key) {
-                return Some(item.clone());
-            }
+        if let Some(key) = &manager.selected
+            && let Some(item) = manager.versions.iter().find(|v| version_key(v) == *key)
+        {
+            return Some(item.clone());
         }
         self.visible(cx)
             .first()
@@ -1019,9 +1022,7 @@ impl HubView {
                     .position(|&id| version_key(&manager.versions[id]) == *key)
             });
             let next = match current {
-                Some(pos) => {
-                    (pos as isize + delta).clamp(0, (visible.len() - 1) as isize) as usize
-                }
+                Some(pos) => (pos as isize + delta).clamp(0, (visible.len() - 1) as isize) as usize,
                 None if delta < 0 => visible.len() - 1,
                 None => 0,
             };
@@ -1166,7 +1167,11 @@ impl HubView {
         let busy = manager.busy;
         let muted = cx.theme().muted_foreground;
         let root = input_root(&self.root, cx);
-        let apps_size: u64 = manager.versions.iter().map(|version| version.size_bytes).sum();
+        let apps_size: u64 = manager
+            .versions
+            .iter()
+            .map(|version| version.size_bytes)
+            .sum();
         let apps_size_label = if apps_size == 0 {
             "—".to_owned()
         } else {
@@ -1175,17 +1180,27 @@ impl HubView {
         let (cache_bytes, cache_count) = scoop::cache_scan(&root);
 
         let cards: [(Glyph, &str, String, &str); 6] = [
-            (Glyph::Package, "已安装软件包", packages.to_string(), "按包名去重"),
-            (Glyph::Layers, "版本条目", versions.to_string(), "含历史版本"),
+            (
+                Glyph::Package,
+                "已安装软件包",
+                packages.to_string(),
+                "按包名去重",
+            ),
+            (
+                Glyph::Layers,
+                "版本条目",
+                versions.to_string(),
+                "含历史版本",
+            ),
             (Glyph::Freeze, "已冻结", held.to_string(), "暂停更新"),
             (Glyph::Star, "收藏置顶", favorites.to_string(), "跨会话保留"),
-            (Glyph::Terminal, "已绑定运行时", bound.to_string(), "工具启动环境"),
             (
-                Glyph::Folder,
-                "磁盘占用",
-                apps_size_label,
-                "已安装版本",
+                Glyph::Terminal,
+                "已绑定运行时",
+                bound.to_string(),
+                "工具启动环境",
             ),
+            (Glyph::Folder, "磁盘占用", apps_size_label, "已安装版本"),
         ];
 
         v_flex()
@@ -1756,13 +1771,13 @@ impl HubView {
                                 ),
                             )
                             .when(!blocked3.is_empty(), |body| {
-                                body.child(
-                                    div().text_sm().text_color(cx.theme().danger).child(format!(
+                                body.child(div().text_sm().text_color(cx.theme().danger).child(
+                                    format!(
                                         "以下 {} 个仍被工具绑定，已跳过：{}",
                                         blocked3.len(),
                                         blocked3.join("、")
-                                    )),
-                                )
+                                    ),
+                                ))
                             })
                             .confirm_with(op.label(), move |_, window, cx| {
                                 perform(
@@ -1903,15 +1918,15 @@ impl HubView {
                     hold_color,
                 )
                 .disabled(busy || !connected)
-                    .on_click(move |_, window, cx| {
-                        perform(
-                            s.clone(),
-                            r.clone(),
-                            Some((op, vec![t.clone()])),
-                            window,
-                            cx,
-                        );
-                    })
+                .on_click(move |_, window, cx| {
+                    perform(
+                        s.clone(),
+                        r.clone(),
+                        Some((op, vec![t.clone()])),
+                        window,
+                        cx,
+                    );
+                })
             })
             .when(switchable, |el| {
                 let s = state_clone.clone();
@@ -1926,15 +1941,15 @@ impl HubView {
                         theme.primary,
                     )
                     .disabled(busy || !connected || is_current)
-                        .on_click(move |_, window, cx| {
-                            perform(
-                                s.clone(),
-                                r.clone(),
-                                Some((Operation::Reset, vec![reset.clone()])),
-                                window,
-                                cx,
-                            );
-                        }),
+                    .on_click(move |_, window, cx| {
+                        perform(
+                            s.clone(),
+                            r.clone(),
+                            Some((Operation::Reset, vec![reset.clone()])),
+                            window,
+                            cx,
+                        );
+                    }),
                 )
             })
             .child({
@@ -1961,11 +1976,7 @@ impl HubView {
                 action_button(button(("hub-cache-pkg", row)).ghost())
                     .icon(glyph(Glyph::Remove))
                     .tooltip("清理该包缓存")
-                    .text_color(if connected {
-                        theme.warning
-                    } else {
-                        muted
-                    })
+                    .text_color(if connected { theme.warning } else { muted })
                     .disabled(!connected)
                     .on_click(move |_, window, cx| {
                         let (freed, removed) = scoop::cache_clean(&r, Some(&cache_item.package));
@@ -1996,16 +2007,16 @@ impl HubView {
                         theme.danger,
                     )
                     .disabled(busy || !connected)
-                        .on_click(move |_, window, cx| {
-                            open_uninstall_dialog(
-                                s.clone(),
-                                r.clone(),
-                                uninstall_item.clone(),
-                                bound.clone(),
-                                window,
-                                cx,
-                            );
-                        }),
+                    .on_click(move |_, window, cx| {
+                        open_uninstall_dialog(
+                            s.clone(),
+                            r.clone(),
+                            uninstall_item.clone(),
+                            bound.clone(),
+                            window,
+                            cx,
+                        );
+                    }),
                 )
             })
             .when(!is_current, |el| {
@@ -2021,15 +2032,9 @@ impl HubView {
                         theme.danger,
                     )
                     .disabled(busy || !connected)
-                        .on_click(move |_, window, cx| {
-                            open_cleanup_dialog(
-                                s.clone(),
-                                r.clone(),
-                                cleanup_item.clone(),
-                                window,
-                                cx,
-                            );
-                        }),
+                    .on_click(move |_, window, cx| {
+                        open_cleanup_dialog(s.clone(), r.clone(), cleanup_item.clone(), window, cx);
+                    }),
                 )
             });
 
@@ -2177,10 +2182,8 @@ impl HubView {
                             let root = root.clone();
                             let item = item.clone();
                             move |_, window, cx| {
-                                let folder = root
-                                    .join("apps")
-                                    .join(&item.package)
-                                    .join(&item.version);
+                                let folder =
+                                    root.join("apps").join(&item.package).join(&item.version);
                                 if let Err(error) = crate::launch::open_path(&folder) {
                                     Workspace::notify_error(error, window, cx);
                                 }
@@ -2300,8 +2303,8 @@ impl HubView {
                     },
                     80.,
                 )
-                    .text_sm()
-                    .text_color(muted),
+                .text_sm()
+                .text_color(muted),
             )
             .child(div().w(px(176.)).flex_shrink_0().child(actions))
             .on_click(move |event, window, cx| {
@@ -2607,7 +2610,11 @@ impl HubView {
                                     "{} · {}@{}",
                                     tool.name,
                                     tool.family,
-                                    if tool.version.is_empty() { "最新" } else { &tool.version }
+                                    if tool.version.is_empty() {
+                                        "最新"
+                                    } else {
+                                        &tool.version
+                                    }
                                 ))
                                 .into_any_element()
                         })),
