@@ -164,6 +164,18 @@ impl Settings {
         )
     }
 
+    /// 打开终端时默认使用的交互式 Shell（`cmd` / `powershell`）。
+    pub fn terminal_shell(&self) -> &str {
+        self.values["terminal_shell"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("cmd")
+    }
+
+    pub fn set_terminal_shell(&mut self, shell: &str) -> Result<()> {
+        self.set("terminal_shell", shell)
+    }
+
     pub fn scoop_root(&self) -> Option<&str> {
         self.values["scoop_root"]
             .as_str()
@@ -292,6 +304,30 @@ impl Settings {
     pub fn set_presets(&mut self, presets: &[(String, PathBuf)]) -> Result<()> {
         let mut next = self.values.clone();
         next["workspace_presets"] = preset_values(presets);
+        self.save(next)
+    }
+
+    /// 用户收藏置顶的软件包名列表（跨会话持久化）。
+    pub fn favorite_packages(&self) -> Vec<String> {
+        self.values["favorites"]
+            .as_sequence()
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|value| value.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn set_favorite_packages(&mut self, packages: &[String]) -> Result<()> {
+        let mut next = self.values.clone();
+        next["favorites"] = Value::Sequence(
+            packages
+                .iter()
+                .map(|package| Value::String(package.clone()))
+                .collect(),
+        );
         self.save(next)
     }
 
@@ -450,7 +486,7 @@ impl Store {
              SELECT paths.path, COALESCE(pinned,0), COALESCE(tags,''), aliases, command,
                     COALESCE(shell_type,'cmd'), COALESCE(last_args,''), COALESCE(admin,0),
                     COALESCE(runs,0), COALESCE(last_run,''), COALESCE(recent_hidden,0), runtime_profile,
-                    launch_plans, chosen_entry
+                    launch_plans, chosen_entry, COALESCE(terminal_shell,'')
              FROM paths LEFT JOIN meta USING(path) LEFT JOIN stats USING(path)",
         )?;
         let rows = statement.query_map([], |row| {
@@ -482,6 +518,7 @@ impl Store {
                         .and_then(|value| serde_json::from_str(&value).ok())
                         .unwrap_or_default(),
                     chosen_entry: chosen.filter(|value| !value.is_empty()).map(PathBuf::from),
+                    terminal_shell: row.get(14)?,
                 },
             ))
         })?;
@@ -650,6 +687,16 @@ impl Store {
         Ok(())
     }
 
+    /// 条目级终端偏好：`""` 表示跟随设置，`cmd` / `powershell` 表示固定 Shell。
+    pub fn set_terminal_shell(&self, path: &Path, shell: &str) -> Result<()> {
+        self.connection().execute(
+            "INSERT INTO meta(path,terminal_shell) VALUES(?1,NULLIF(?2,''))
+             ON CONFLICT(path) DO UPDATE SET terminal_shell=excluded.terminal_shell",
+            params![path.to_string_lossy(), shell],
+        )?;
+        Ok(())
+    }
+
     pub fn save_launch_field(&self, path: &Path, key: LaunchField, json: String) -> Result<()> {
         let sql = match key {
             LaunchField::Plans => {
@@ -688,6 +735,7 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE meta ADD COLUMN launch_plans TEXT DEFAULT '[]';",
     "ALTER TABLE stats ADD COLUMN recent_hidden INTEGER DEFAULT 0;",
     "ALTER TABLE meta ADD COLUMN chosen_entry TEXT;",
+    "ALTER TABLE meta ADD COLUMN terminal_shell TEXT;",
 ];
 
 #[cfg(test)]
@@ -793,6 +841,30 @@ mod tests {
                 .get(&key)
                 .and_then(|metadata| metadata.chosen_entry.as_deref())
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn entry_terminal_shell_round_trips_and_clears_back_to_follow_settings() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("data.db")).unwrap();
+        let tool = Path::new(r"D:\Tools\fscan");
+        let key = path_key(&tool.to_string_lossy());
+        assert_eq!(
+            store
+                .metadata()
+                .unwrap()
+                .get(&key)
+                .map(|meta| meta.terminal_shell.as_str()),
+            None,
+            "未设置过的条目不应占用一行"
+        );
+        store.set_terminal_shell(tool, "powershell").unwrap();
+        assert_eq!(store.metadata().unwrap()[&key].terminal_shell, "powershell");
+        store.set_terminal_shell(tool, "").unwrap();
+        assert!(
+            store.metadata().unwrap()[&key].terminal_shell.is_empty(),
+            "空值表示跟随设置"
         );
     }
 

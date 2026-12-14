@@ -5,7 +5,9 @@
 //! the same product instead of separately styled tools.
 
 use gpui::{Div, Hsla, ParentElement, Styled, div, px};
-use gpui_component::{Icon, IconName, Sizable, StyledExt, h_flex};
+use gpui_component::{StyledExt, h_flex, v_flex};
+
+use super::icons::{Glyph, glyph};
 
 /// Cards and panels.
 pub(super) const RADIUS_LG: f32 = 14.;
@@ -37,8 +39,21 @@ impl Tone {
     }
 }
 
-/// Section header used inside cards: icon tile and title.
-pub(super) fn section_head(icon: IconName, title: impl Into<String>, tone: Tone) -> Div {
+/// Section header used inside cards: icon tile, title and an optional one-line
+/// explanation. Descriptions sit under the title so every card reads the same
+/// way, no matter which page it lives on.
+pub(super) fn section_head(
+    icon: Glyph,
+    title: impl Into<String>,
+    description: Option<&'static str>,
+    tone: Tone,
+) -> Div {
+    let mut label = v_flex()
+        .gap_0p5()
+        .child(div().text_sm().font_semibold().child(title.into()));
+    if let Some(description) = description {
+        label = label.child(div().text_xs().text_color(tone.muted).child(description));
+    }
     h_flex()
         .gap_2p5()
         .items_center()
@@ -52,7 +67,7 @@ pub(super) fn section_head(icon: IconName, title: impl Into<String>, tone: Tone)
                 .rounded(px(8.))
                 .bg(tone.selection)
                 .text_color(tone.accent)
-                .child(Icon::new(icon).small()),
+                .child(glyph(icon)),
         )
-        .child(div().text_sm().font_semibold().child(title.into()))
+        .child(label)
 }

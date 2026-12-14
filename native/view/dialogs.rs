@@ -6,6 +6,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     dialog::Dialog,
+    h_flex,
     input::Input,
     v_flex,
 };
@@ -258,6 +259,7 @@ impl Workspace {
             cx.new(|cx| InputState::new(window, cx).default_value(metadata.aliases.join(", ")));
         let power_shell = cx.new(|_| metadata.shell == "powershell");
         let admin = cx.new(|_| metadata.admin);
+        let terminal_shell = cx.new(|_| metadata.terminal_shell.clone());
         let view = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let power_checked = *power_shell.read(cx);
@@ -269,6 +271,9 @@ impl Workspace {
             let power_switch = power_shell.clone();
             let admin = admin.clone();
             let admin_switch = admin.clone();
+            let shell_current = terminal_shell.read(cx).clone();
+            let shell_row = terminal_shell.clone();
+            let shell_saved = terminal_shell.clone();
             let database = database.clone();
             let path = path.clone();
             let view = view.clone();
@@ -296,6 +301,41 @@ impl Workspace {
                                     window.refresh();
                                 }),
                         )
+                        .child(
+                            v_flex()
+                                .gap_1p5()
+                                .child(div().text_xs().child("在此打开终端时使用"))
+                                .child(
+                                    h_flex().gap_2().children(
+                                        [
+                                            ("terminal-shell-follow", "", "跟随设置"),
+                                            ("terminal-shell-cmd", "cmd", "命令提示符"),
+                                            (
+                                                "terminal-shell-powershell",
+                                                "powershell",
+                                                "PowerShell",
+                                            ),
+                                        ]
+                                        .map(
+                                            |(id, key, label)| {
+                                                let state = shell_row.clone();
+                                                let button = Button::new(id).label(label).flex_1();
+                                                (if shell_current == key {
+                                                    button.primary()
+                                                } else {
+                                                    button.outline()
+                                                })
+                                                .on_click(move |_, window, cx| {
+                                                    state.update(cx, |value, _| {
+                                                        *value = key.to_owned()
+                                                    });
+                                                    window.refresh();
+                                                })
+                                            },
+                                        ),
+                                    ),
+                                ),
+                        )
                         .child(field("标签（逗号分隔）", &tags))
                         .child(field("搜索别名（逗号分隔）", &aliases)),
                 )
@@ -309,9 +349,14 @@ impl Workspace {
                         "cmd"
                     };
                     let admin = *admin.read(cx);
-                    if let Err(error) = Store::shared(&database)
-                        .and_then(|db| db.edit(&path, &tags, &aliases, &command, shell, admin))
-                    {
+                    let terminal_shell =
+                        launch::TerminalShell::parse(shell_saved.read(cx).as_str())
+                            .map(|shell| shell.key().to_owned())
+                            .unwrap_or_default();
+                    if let Err(error) = Store::shared(&database).and_then(|db| {
+                        db.edit(&path, &tags, &aliases, &command, shell, admin)?;
+                        db.set_terminal_shell(&path, &terminal_shell)
+                    }) {
                         Self::notify_error(error.context("无法保存条目信息"), window, cx);
                         return false;
                     }

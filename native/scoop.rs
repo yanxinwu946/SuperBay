@@ -1,13 +1,14 @@
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     env, fs,
     io::{BufRead, BufReader, Read},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub fn script(root: &Path) -> PathBuf {
@@ -33,6 +34,57 @@ pub fn detect(configured: Option<&str>) -> Option<PathBuf> {
         .find(|root| script(root).is_file())
 }
 
+/// Logical environment group an installed package belongs to.
+///
+/// The hub only groups and surfaces Scoop installs; Scoop itself stays the
+/// single source of truth for versions, install, update and cleanup.
+#[derive(Clone, Copy, Eq, PartialEq, Debug, Hash, Default)]
+pub enum Env {
+    #[default]
+    Other,
+    Python,
+    Node,
+    Java,
+    Go,
+    Php,
+    Nginx,
+    Mysql,
+    Mariadb,
+    Postgres,
+    Redis,
+}
+
+impl Env {
+    pub const ALL: [Env; 10] = [
+        Self::Python,
+        Self::Node,
+        Self::Java,
+        Self::Go,
+        Self::Php,
+        Self::Nginx,
+        Self::Mysql,
+        Self::Mariadb,
+        Self::Postgres,
+        Self::Redis,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Python => "Python",
+            Self::Node => "Node.js",
+            Self::Java => "Java",
+            Self::Go => "Go",
+            Self::Php => "PHP",
+            Self::Nginx => "Nginx",
+            Self::Mysql => "MySQL",
+            Self::Mariadb => "MariaDB",
+            Self::Postgres => "PostgreSQL",
+            Self::Redis => "Redis",
+            Self::Other => "其他工具",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Version {
     pub package: String,
@@ -40,75 +92,208 @@ pub struct Version {
     pub current: bool,
     pub held: bool,
     pub bucket: String,
+    /// Detected runtime labels used for free-text search and entry binding.
     pub families: Vec<&'static str>,
+    /// Evidence-based environment group assigned at scan time.
+    pub env: Env,
+}
+
+/// Static description of one runtime/service group.
+///
+/// Classification relies on concrete evidence rather than package-name
+/// guessing: a package ships a known launcher executable, or its curated Scoop
+/// slug is listed here. There is deliberately no substring matching on the
+/// package name, which otherwise produces false positives (for instance
+/// `vcredist` must not be filed under `redis`).
+struct RuntimeSpec<'a> {
+    env: Env,
+    /// Launcher executables this runtime ships; matched by exact base name in
+    /// the package root and `bin/` only — the scan never recurses into
+    /// bundled directories such as `node_modules`.
+    launchers: &'a [&'a str],
+    /// Curated Scoop slugs for this group, matched exactly (lowercase) when no
+    /// launcher is visible.
+    slugs: &'a [&'a str],
+}
+
+const RUNTIME_SPECS: &[RuntimeSpec<'static>] = &[
+    RuntimeSpec {
+        env: Env::Python,
+        launchers: &["python.exe", "pythonw.exe"],
+        slugs: &[
+            "python",
+            "python3",
+            "miniconda3",
+            "anaconda3",
+            "miniforge3",
+            "conda",
+        ],
+    },
+    RuntimeSpec {
+        env: Env::Node,
+        launchers: &["node.exe"],
+        slugs: &["nodejs", "node", "ltsnode"],
+    },
+    RuntimeSpec {
+        env: Env::Java,
+        launchers: &["java.exe", "javaw.exe"],
+        slugs: &[
+            "openjdk",
+            "temurin",
+            "zulu",
+            "corretto",
+            "microsoft-openjdk",
+            "liberica",
+            "graalvm-jdk",
+            "adoptopenjdk",
+            "jdk",
+            "jre",
+        ],
+    },
+    RuntimeSpec {
+        env: Env::Go,
+        launchers: &["go.exe"],
+        slugs: &["go", "golang"],
+    },
+    RuntimeSpec {
+        env: Env::Php,
+        launchers: &["php.exe"],
+        slugs: &["php"],
+    },
+    RuntimeSpec {
+        env: Env::Nginx,
+        launchers: &["nginx.exe"],
+        slugs: &["nginx"],
+    },
+    RuntimeSpec {
+        env: Env::Mysql,
+        launchers: &["mysqld.exe"],
+        slugs: &["mysql"],
+    },
+    RuntimeSpec {
+        env: Env::Mariadb,
+        launchers: &["mariadbd.exe"],
+        slugs: &["mariadb"],
+    },
+    RuntimeSpec {
+        env: Env::Postgres,
+        launchers: &["postgres.exe"],
+        slugs: &["postgresql", "postgres"],
+    },
+    RuntimeSpec {
+        env: Env::Redis,
+        launchers: &["redis-server.exe"],
+        slugs: &["redis"],
+    },
+];
+
+/// Classify an installed version from the strongest available evidence, in
+/// order: launchers declared by its manifest, launcher executables actually
+/// shipped in the package, then an exact curated slug match. Anything
+/// unrecognized falls back to [`Env::Other`].
+pub fn classify(package: &str, manifest: Option<&Value>, folder: &Path) -> Env {
+    let declared = manifest_launchers(manifest);
+    let shipped = shallow_launchers(folder);
+    let slug = package.to_ascii_lowercase();
+
+    for spec in RUNTIME_SPECS {
+        let ships = |name: &str| spec.launchers.contains(&name);
+        if declared.iter().any(|name| ships(name)) || shipped.iter().any(|name| ships(name)) {
+            return spec.env;
+        }
+    }
+    for spec in RUNTIME_SPECS {
+        if spec.slugs.contains(&slug.as_str()) {
+            return spec.env;
+        }
+    }
+    Env::Other
+}
+
+fn manifest_launchers(manifest: Option<&Value>) -> Vec<String> {
+    let Some(bin) = manifest.and_then(|manifest| manifest.get("bin")) else {
+        return Vec::new();
+    };
+    let mut launchers = Vec::new();
+    match bin {
+        Value::String(name) => launchers.push(launcher_name(name)),
+        Value::Array(entries) => {
+            for entry in entries {
+                let name = entry
+                    .as_str()
+                    .or_else(|| entry.get(0).and_then(|value| value.as_str()));
+                if let Some(name) = name {
+                    launchers.push(launcher_name(name));
+                }
+            }
+        }
+        _ => {}
+    }
+    launchers
+}
+
+fn launcher_name(raw: &str) -> String {
+    Path::new(raw)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(raw)
+        .to_ascii_lowercase()
+}
+
+fn shallow_launchers(folder: &Path) -> HashSet<String> {
+    let mut launchers = HashSet::new();
+    for dir in [folder, &folder.join("bin")] {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_file())
+                && let Some(name) = entry.file_name().to_str()
+            {
+                launchers.insert(name.to_ascii_lowercase());
+            }
+        }
+    }
+    launchers
 }
 
 pub fn inventory(root: &Path) -> Result<Vec<Version>> {
     if !script(root).is_file() {
         bail!("找不到 Scoop 安装：{}", root.display());
     }
-    let mut apps = Vec::new();
-    for package in fs::read_dir(root.join("apps"))? {
-        let package = package?;
-        let name = package.file_name().to_string_lossy().into_owned();
-        if !valid_segment(&name)
-            || name.eq_ignore_ascii_case("scoop")
-            || !package.file_type()?.is_dir()
-        {
-            continue;
+    let package_dirs: Vec<PathBuf> = fs::read_dir(root.join("apps"))?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            valid_segment(&name)
+                && !name.eq_ignore_ascii_case("scoop")
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect();
+
+    // 目录遍历以包为单位并行：本地元数据/IO 很轻，封顶线程数避免为每个包起一个线程。
+    let mut collected: Vec<(Version, Option<SystemTime>)> = Vec::new();
+    let workers = walk_parallelism();
+    std::thread::scope(|scope| {
+        let chunk_size = package_dirs.len().div_ceil(workers).max(1);
+        let mut handles = Vec::with_capacity(workers);
+        for chunk in package_dirs.chunks(chunk_size) {
+            let chunk = chunk.to_vec();
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                for dir in &chunk {
+                    local.extend(scan_package(dir));
+                }
+                local
+            }));
         }
-        let current = package.path().join("current").canonicalize().ok();
-        let Ok(versions) = fs::read_dir(package.path()) else {
-            continue;
-        };
-        for version in versions.flatten() {
-            let value = version.file_name().to_string_lossy().into_owned();
-            if value.eq_ignore_ascii_case("current")
-                || !valid_segment(&value)
-                || !version.file_type().is_ok_and(|kind| kind.is_dir())
-            {
-                continue;
-            }
-            let folder = version.path();
-            if !["manifest.json", "scoop-manifest.json"]
-                .iter()
-                .any(|name| folder.join(name).is_file())
-            {
-                continue;
-            }
-            let descriptor_path = ["scoop-install.json", "install.json"]
-                .into_iter()
-                .map(|name| folder.join(name))
-                .find(|path| path.is_file());
-            let installed_at = descriptor_path
-                .as_ref()
-                .and_then(|path| path.metadata().ok()?.modified().ok());
-            let descriptor: Value = descriptor_path
-                .and_then(|path| fs::File::open(path).ok())
-                .and_then(|file| serde_json::from_reader(file.take(64 * 1024)).ok())
-                .unwrap_or_default();
-            let families = [
-                ("Python", "python.exe"),
-                ("Java", "bin/java.exe"),
-                ("Node", "node.exe"),
-            ]
-            .into_iter()
-            .filter_map(|(family, file)| folder.join(file).is_file().then_some(family))
-            .collect();
-            apps.push((
-                Version {
-                    package: name.clone(),
-                    version: value,
-                    current: current.is_some() && folder.canonicalize().ok() == current,
-                    held: descriptor["hold"].as_bool().unwrap_or_default(),
-                    bucket: descriptor["bucket"].as_str().unwrap_or_default().into(),
-                    families,
-                },
-                installed_at,
-            ));
+        for handle in handles {
+            collected.extend(handle.join().unwrap_or_default());
         }
-    }
-    apps.sort_unstable_by(|(a, a_time), (b, b_time)| {
+    });
+
+    collected.sort_unstable_by(|(a, a_time), (b, b_time)| {
         a.package
             .cmp(&b.package)
             .then_with(|| b.current.cmp(&a.current))
@@ -117,11 +302,126 @@ pub fn inventory(root: &Path) -> Result<Vec<Version>> {
     });
     // Scoop uses the newest install record as its fallback when current has no junction.
     let mut start = 0;
-    while start < apps.len() {
-        apps[start].0.current = true;
-        start += apps[start..].partition_point(|(item, _)| item.package == apps[start].0.package);
+    while start < collected.len() {
+        collected[start].0.current = true;
+        start += collected[start..]
+            .partition_point(|(item, _)| item.package == collected[start].0.package);
     }
-    Ok(apps.into_iter().map(|(version, _)| version).collect())
+    Ok(collected.into_iter().map(|(version, _)| version).collect())
+}
+
+fn walk_parallelism() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(8)
+}
+
+/// 读取单个包目录下的全部版本；包之间无共享状态，可在线程间并行。
+fn scan_package(path: &Path) -> Vec<(Version, Option<SystemTime>)> {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    let name = name.to_owned();
+    // current 是指向当前版本的 junction；读取联接目标的末级目录名即可判定当前版本，
+    // 避免对每个版本再做一次 canonicalize（解析联接在冷缓存下开销明显）。
+    let current_target = fs::read_link(path.join("current"))
+        .ok()
+        .and_then(|target| target.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let Ok(versions) = fs::read_dir(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for version in versions.flatten() {
+        let Some(value) = version.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if value.eq_ignore_ascii_case("current") || !valid_segment(&value) {
+            continue;
+        }
+        if !version.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let folder = version.path();
+        let Some(manifest) = read_json(&folder, &["manifest.json", "scoop-manifest.json"]) else {
+            continue;
+        };
+        let (descriptor, installed_at) =
+            read_descriptor(&folder, &["scoop-install.json", "install.json"]);
+        let families = [
+            ("Python", "python.exe"),
+            ("Java", "bin/java.exe"),
+            ("Node", "node.exe"),
+            ("Go", "bin/go.exe"),
+            ("PHP", "php.exe"),
+            ("Nginx", "nginx.exe"),
+            ("MySQL", "bin/mysqld.exe"),
+            ("MariaDB", "bin/mariadbd.exe"),
+            ("PostgreSQL", "bin/postgres.exe"),
+            ("Redis", "redis-server.exe"),
+        ]
+        .into_iter()
+        .filter_map(|(family, file)| folder.join(file).is_file().then_some(family))
+        .collect();
+        let env = classify(&name, Some(&manifest), &folder);
+        let current = current_target.as_deref() == Some(value.as_str());
+        out.push((
+            Version {
+                package: name.clone(),
+                version: value,
+                current,
+                held: descriptor["hold"].as_bool().unwrap_or_default(),
+                bucket: descriptor["bucket"].as_str().unwrap_or_default().into(),
+                families,
+                env,
+            },
+            installed_at,
+        ));
+    }
+    out
+}
+
+fn read_json(folder: &Path, names: &[&str]) -> Option<Value> {
+    names
+        .iter()
+        .map(|name| folder.join(name))
+        .find(|path| path.is_file())
+        .and_then(|path| fs::File::open(path).ok())
+        .and_then(|file| serde_json::from_reader(file.take(64 * 1024)).ok())
+}
+
+fn read_descriptor(folder: &Path, names: &[&str]) -> (Value, Option<SystemTime>) {
+    let path = names
+        .iter()
+        .map(|name| folder.join(name))
+        .find(|path| path.is_file());
+    let installed_at = path
+        .as_ref()
+        .and_then(|path| path.metadata().ok()?.modified().ok());
+    let value = path
+        .and_then(|path| fs::File::open(path).ok())
+        .and_then(|file| serde_json::from_reader(file.take(64 * 1024)).ok())
+        .unwrap_or_default();
+    (value, installed_at)
+}
+
+/// Number of distinct installed packages (versions are collapsed per package).
+pub fn package_count(versions: &[Version]) -> usize {
+    versions
+        .iter()
+        .map(|item| item.package.as_str())
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+/// Number of current packages marked as held (frozen from updates).
+pub fn held_count(versions: &[Version]) -> usize {
+    versions
+        .iter()
+        .filter(|item| item.current && item.held)
+        .map(|item| item.package.as_str())
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 fn valid_segment(value: &str) -> bool {
@@ -215,7 +515,6 @@ pub struct Output {
 #[derive(Clone, Debug)]
 pub struct ObjectRow {
     pub name: String,
-    pub current: String,
     pub latest: String,
     pub source: String,
     pub note: String,
@@ -287,7 +586,6 @@ pub fn objects(root: &Path, operation: Operation, query: &str) -> Result<(Vec<Ob
             }
             Some(ObjectRow {
                 name: name.to_owned(),
-                current: field("Installed Version").to_owned(),
                 latest: if operation == Operation::Status {
                     field("Latest Version")
                 } else {
@@ -337,7 +635,6 @@ pub fn execute_many_stream(
         };
         let mut row = ObjectRow {
             name: name.into(),
-            current: String::new(),
             latest: String::new(),
             source: String::new(),
             note: String::new(),
@@ -389,7 +686,6 @@ pub fn buckets(root: &Path) -> Result<Vec<ObjectRow>> {
             Some(ObjectRow {
                 name: row["Name"].as_str()?.to_owned(),
                 source: row["Source"].as_str().unwrap_or_default().into(),
-                current: String::new(),
                 latest: String::new(),
                 note: [
                     row["Manifests"]
@@ -576,7 +872,14 @@ exit $code
     let out = std::thread::spawn(move || pump(stdout, out_capture, out_events, true));
     let (err_capture, err_events) = (capture.clone(), events.clone());
     let err = std::thread::spawn(move || pump(stderr, err_capture, err_events, false));
-    let status = child.wait().context("无法等待 Scoop PowerShell")?;
+    let read_only = matches!(
+        args.first().copied(),
+        Some("status") | Some("search") | Some("bucket") | Some("config")
+    );
+    // 只读查询（状态/搜索/源列表）给短预算；安装/更新/卸载等可能下载大包，给长预算。
+    // 超时即中止子进程，避免 Scoop 在网络或交互提示上无限挂起。
+    let budget = if read_only { 120 } else { 1200 };
+    let status = wait_with_timeout(&mut child, Duration::from_secs(budget))?;
     let _ = out.join();
     let _ = err.join();
     let details = capture
@@ -603,6 +906,22 @@ exit $code
         serde_json::from_str(&result).context("无法解析 Scoop 对象")?,
         details,
     ))
+}
+
+/// 等待子进程退出；超过预算仍未结束则强制中止并返回错误。
+fn wait_with_timeout(child: &mut Child, budget: Duration) -> Result<ExitStatus> {
+    let deadline = Instant::now() + budget;
+    loop {
+        if let Some(status) = child.try_wait().context("无法等待 Scoop PowerShell")? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("Scoop 命令超时（{}s），已中止", budget.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn pump<R: Read>(
@@ -862,6 +1181,53 @@ switch ($args[0]) {
     }
 
     #[test]
+    fn classify_matches_a_shipped_launcher() {
+        let root = tempfile::tempdir().unwrap();
+        let pkg = root.path().join("python/3.13.0");
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(pkg.join("python.exe"), "").unwrap();
+        assert_eq!(classify("python", None, &pkg), Env::Python);
+
+        let jdk = root.path().join("zulu21-jdk/21.0.0/bin");
+        fs::create_dir_all(&jdk).unwrap();
+        fs::write(jdk.join("java.exe"), "").unwrap();
+        assert_eq!(
+            classify("zulu21-jdk", None, jdk.parent().unwrap()),
+            Env::Java
+        );
+    }
+
+    #[test]
+    fn classify_matches_the_manifest_declared_bin() {
+        let root = tempfile::tempdir().unwrap();
+        let pkg = root.path().join("go/1.26.0");
+        fs::create_dir_all(pkg.join("bin")).unwrap();
+        let manifest = serde_json::json!({ "bin": ["bin/go.exe", "bin/gofmt.exe"] });
+        assert_eq!(classify("go", Some(&manifest), &pkg), Env::Go);
+    }
+
+    #[test]
+    fn classify_falls_back_to_an_exact_slug() {
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(classify("temurin", None, empty.path()), Env::Java);
+        assert_eq!(classify("nodejs", None, empty.path()), Env::Node);
+        assert_eq!(classify("mariadb", None, empty.path()), Env::Mariadb);
+    }
+
+    #[test]
+    fn classify_never_matches_by_name_substring() {
+        let empty = tempfile::tempdir().unwrap();
+        // `vcredist2022` shares the substring "redis" but is a redistributable,
+        // not the Redis server; it must stay in `Other`.
+        assert_eq!(classify("vcredist2022", None, empty.path()), Env::Other);
+        assert_eq!(classify("7zip", None, empty.path()), Env::Other);
+        assert_eq!(
+            classify("completionpredictor", None, empty.path()),
+            Env::Other
+        );
+    }
+
+    #[test]
     fn inventory_reads_manifests_and_runtime_families() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
@@ -876,6 +1242,7 @@ switch ($args[0]) {
         let versions = inventory(root).unwrap();
         assert_eq!(versions.len(), 1);
         assert_eq!(versions[0].families, ["Python"]);
+        assert_eq!(versions[0].env, Env::Python);
         assert_eq!(versions[0].bucket, "main");
     }
 }

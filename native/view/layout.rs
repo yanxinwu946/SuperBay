@@ -15,6 +15,7 @@ use gpui_component::{
 };
 
 use super::*;
+use crate::view::icons::{Glyph, glyph};
 
 #[derive(Clone, Copy)]
 pub(super) struct Palette {
@@ -279,7 +280,7 @@ impl Render for Workspace {
 
 const GRID_GAP: f32 = 12.;
 const GRID_MIN_CARD: f32 = 208.;
-const GRID_ROW_HEIGHT: f32 = 108.;
+const GRID_ROW_HEIGHT: f32 = 104.;
 const RESULTS_SCROLLBAR_GUTTER: f32 = 20.;
 
 fn grid_columns(width: f32) -> usize {
@@ -297,7 +298,9 @@ fn grid_columns_fit_the_measured_card_area() {
     assert_eq!(grid_columns(868.), 4);
 }
 
-fn glyph(icon: IconName, edge: f32, background: Hsla, foreground: Hsla) -> Div {
+/// 图标方块：一个带底色和圆角的方形图标容器，图标随方块大小等比缩放，
+/// 避免 32/36/42 的方块里塞同一枚 16px 图标导致视觉偏小。
+fn icon_tile(icon: impl Into<Icon>, edge: f32, background: Hsla, foreground: Hsla) -> Div {
     div()
         .flex()
         .items_center()
@@ -307,7 +310,7 @@ fn glyph(icon: IconName, edge: f32, background: Hsla, foreground: Hsla) -> Div {
         .rounded(px(edge * 0.27))
         .bg(background)
         .text_color(foreground)
-        .child(Icon::new(icon))
+        .child(Icon::new(icon).with_size(px((edge * 0.52).round())))
 }
 
 fn keycap(key: &'static str, p: Palette) -> Div {
@@ -321,14 +324,43 @@ fn keycap(key: &'static str, p: Palette) -> Div {
         .child(key)
 }
 
-fn kind_icon(kind: Kind) -> IconName {
+/// 类型徽标：列表行、网格卡片、详情面板共用同一套中性底色与圆角，避免各处样式分叉。
+fn kind_tag(label: &'static str, p: Palette) -> Div {
+    div()
+        .flex_shrink_0()
+        .rounded(px(6.))
+        .bg(p.inset)
+        .px_2()
+        .py_0p5()
+        .text_xs()
+        .text_color(p.muted)
+        .child(label)
+}
+
+fn kind_icon(kind: Kind) -> Glyph {
     match kind {
-        Kind::Data => IconName::Folder,
-        Kind::Shortcut => IconName::ExternalLink,
-        Kind::Exe => IconName::Frame,
-        Kind::Other => IconName::LayoutDashboard,
-        _ => IconName::SquareTerminal,
+        Kind::Data => Glyph::Folder,
+        Kind::Shortcut => Glyph::Link,
+        Kind::Exe => Glyph::Package,
+        Kind::Other => Glyph::Inbox,
+        _ => Glyph::Terminal,
     }
+}
+
+/// 类型徽标文案：资源类型优先，否则回退到首个运行时类型。
+fn entry_kind_label(entry: &catalog::Entry) -> &'static str {
+    entry
+        .resource
+        .map(crate::resources::Format::label)
+        .unwrap_or(entry.kinds[0].label())
+}
+
+fn entry_has_python(entry: &catalog::Entry) -> bool {
+    entry.kinds.contains(&Kind::Python) || entry.metadata.command.is_some()
+}
+
+fn entry_has_recent(entry: &catalog::Entry) -> bool {
+    !entry.metadata.last_run.is_empty() && !entry.metadata.recent_hidden
 }
 
 fn entry_menu(
@@ -343,7 +375,7 @@ fn entry_menu(
 ) -> gpui_component::menu::PopupMenu {
     move |menu, _, _| {
         let item = |label,
-                    icon,
+                    icon: Icon,
                     action: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
                     preserve_group: bool| {
             let view = menu_view.clone();
@@ -368,26 +400,26 @@ fn entry_menu(
         };
         menu.item(item(
             "打开",
-            IconName::ExternalLink,
+            Icon::new(Glyph::Link),
             Workspace::run_selected,
             false,
         ))
         .item(item(
             "预览",
-            IconName::Eye,
+            Icon::new(IconName::Eye),
             Workspace::preview_selection,
             false,
         ))
         .item(item(
             "在此打开终端",
-            IconName::SquareTerminal,
+            glyph(Glyph::Terminal),
             Workspace::terminal_here,
             false,
         ))
         .item(
             item(
                 "Python 后端",
-                IconName::SquareTerminal,
+                glyph(Glyph::Terminal),
                 Workspace::backend_dialog,
                 false,
             )
@@ -395,27 +427,27 @@ fn entry_menu(
         )
         .item(item(
             "在资源管理器中定位",
-            IconName::FolderOpen,
+            Icon::new(IconName::FolderOpen),
             |this, window, cx| this.location(window, cx),
             false,
         ))
         .separator()
         .item(item(
             "固定或取消固定",
-            IconName::Star,
+            glyph(Glyph::Star),
             Workspace::toggle_pin,
             true,
         ))
         .item(item(
             "复制路径",
-            IconName::Copy,
+            Icon::new(IconName::Copy),
             |this, window, cx| this.copy_paths(window, cx),
             true,
         ))
         .when(has_recent, |menu| {
             menu.separator().item(item(
                 "从最近中移除",
-                IconName::Delete,
+                glyph(Glyph::Remove),
                 Workspace::remove_from_recent,
                 true,
             ))
@@ -475,20 +507,12 @@ impl Workspace {
                 } else {
                     category.name.clone()
                 };
-                let kind = item
-                    .resource
-                    .map(crate::resources::Format::label)
-                    .unwrap_or(item.kinds[0].label());
+                let kind = entry_kind_label(item);
                 let tip = format!("{}\n{subtitle} · {kind}", item.name);
                 let path = item.path.clone();
                 let view = entity.downgrade();
-                let has_recent = !item.metadata.last_run.is_empty() && !item.metadata.recent_hidden;
-                let menu = entry_menu(
-                    entity.downgrade(),
-                    path,
-                    item.kinds.contains(&Kind::Python) || item.metadata.command.is_some(),
-                    has_recent,
-                );
+                let has_recent = entry_has_recent(item);
+                let menu = entry_menu(entity.downgrade(), path, entry_has_python(item), has_recent);
                 v_flex()
                     .id(("grid-card", index))
                     .relative()
@@ -498,7 +522,7 @@ impl Workspace {
                     .h_full()
                     .justify_between()
                     .gap_2()
-                    .p_3()
+                    .p_2p5()
                     .rounded_lg()
                     .border_1()
                     .border_color(if active { p.accent } else { p.line })
@@ -512,15 +536,17 @@ impl Workspace {
                             .w_full()
                             .gap_2()
                             .min_w_0()
-                            .child(glyph(kind_icon(item.kinds[0]), 32., p.inset, p.accent))
+                            .items_start()
+                            .child(icon_tile(kind_icon(item.kinds[0]), 28., p.inset, p.accent))
                             .child(
                                 v_flex().flex_1().min_w_0().child(
                                     div()
                                         .w_full()
                                         .min_w_0()
-                                        .text_size(px(15.))
-                                        .font_semibold()
                                         .line_clamp(2)
+                                        .text_size(px(14.))
+                                        .line_height(px(19.))
+                                        .font_semibold()
                                         .child(item.name.clone()),
                                 ),
                             )
@@ -541,15 +567,7 @@ impl Workspace {
                                     .min_w_0()
                                     .child(div().w_full().truncate().child(subtitle)),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .rounded_md()
-                                    .bg(p.inset)
-                                    .px_2()
-                                    .py_0p5()
-                                    .child(kind),
-                            ),
+                            .child(kind_tag(kind, p)),
                     )
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(move |event, window, cx| {
@@ -575,11 +593,11 @@ impl Workspace {
 
     fn toolbar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
-            .h(px(60.))
+            .h(px(48.))
             .w_full()
             .flex_shrink_0()
-            .px_4()
-            .gap_3()
+            .px_3()
+            .gap_2()
             .border_b_1()
             .border_color(p.line)
             .child(
@@ -607,13 +625,13 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
                     )
                     .child(
-                        button("scoop")
+                        button("runtime-hub")
                             .ghost()
                             .small()
-                            .icon(IconName::Frame)
-                            .tooltip("Scoop 管理")
+                            .icon(glyph(Glyph::Server))
+                            .tooltip("环境管理")
                             .on_click(
-                                cx.listener(|this, _, window, cx| this.scoop_manager(window, cx)),
+                                cx.listener(|this, _, window, cx| this.runtime_hub(window, cx)),
                             ),
                     )
                     .child(
@@ -781,24 +799,23 @@ impl Workspace {
                     )
             });
         v_flex()
-            .w(px(208.))
+            .w(px(196.))
             .min_h_0()
             .flex_shrink_0()
-            .gap_3()
-            .px_3()
-            .pt_1()
-            .pb_3()
+            .gap_2()
+            .px_2p5()
+            .py_2()
             .bg(p.sidebar)
             .border_r_1()
             .border_color(p.line)
             .child(
                 h_flex()
-                    .h(px(64.))
+                    .h(px(48.))
                     .px_2()
                     .gap_2p5()
                     .flex_shrink_0()
-                    .child(gpui::img(crate::LOGO.clone()).size(px(32.)).flex_shrink_0())
-                    .child(div().text_size(px(17.)).font_semibold().child("SuperBay")),
+                    .child(gpui::img(crate::LOGO.clone()).size(px(26.)).flex_shrink_0())
+                    .child(div().text_size(px(15.)).font_semibold().child("SuperBay")),
             )
             .child(switcher)
             .child(
@@ -808,7 +825,7 @@ impl Workspace {
                         self.nav_row(
                             "all-workspaces",
                             "全部工作区",
-                            Icon::new(IconName::Globe).small(),
+                            glyph(Glyph::Globe),
                             self.all_workspaces && self.scope == Scope::All,
                             p,
                         )
@@ -822,7 +839,7 @@ impl Workspace {
                         self.nav_row(
                             "all",
                             "当前工作区",
-                            Icon::new(IconName::LayoutDashboard).small(),
+                            glyph(Glyph::Home),
                             !self.all_workspaces && self.scope == Scope::All,
                             p,
                         )
@@ -830,15 +847,8 @@ impl Workspace {
                             this.show_current_workspace(window, cx)
                         })),
                     )
-                    .child(self.nav("pinned", "已固定", IconName::Star, Scope::Pinned, p, cx))
-                    .child(self.nav(
-                        "recent",
-                        "最近使用",
-                        IconName::Calendar,
-                        Scope::Recent,
-                        p,
-                        cx,
-                    )),
+                    .child(self.nav("pinned", "已固定", Glyph::Star, Scope::Pinned, p, cx))
+                    .child(self.nav("recent", "最近使用", Glyph::Calendar, Scope::Recent, p, cx)),
             )
             .when(
                 !self.all_workspaces
@@ -891,12 +901,12 @@ impl Workspace {
         &self,
         id: impl Into<ElementId>,
         label: &str,
-        icon: IconName,
+        icon: Glyph,
         scope: Scope,
         p: Palette,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        self.nav_row(id, label, Icon::new(icon).small(), self.scope == scope, p)
+        self.nav_row(id, label, glyph(icon), self.scope == scope, p)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.scope = scope;
                 this.rebuild(true, cx);
@@ -914,8 +924,8 @@ impl Workspace {
         h_flex()
             .id(id)
             .relative()
-            .h(px(32.))
-            .px(px(9.))
+            .h(px(28.))
+            .px(px(8.))
             .gap_2()
             .rounded(px(8.))
             .cursor_pointer()
@@ -927,8 +937,8 @@ impl Workspace {
                     div()
                         .absolute()
                         .left_0()
-                        .top(px(9.))
-                        .h(px(14.))
+                        .top(px(7.))
+                        .h(px(12.))
                         .w(px(2.))
                         .rounded_full()
                         .bg(p.accent),
@@ -991,7 +1001,7 @@ impl Workspace {
                 .font_semibold()
                 .child(letter.to_string())
                 .into_any_element(),
-            None => Icon::new(IconName::Folder).small().into_any_element(),
+            None => glyph(Glyph::Folder).into_any_element(),
         };
         self.nav_row(
             ("category", id),
@@ -1004,7 +1014,7 @@ impl Workspace {
             this.scope = Scope::Category(id);
             this.rebuild(true, cx);
         }))
-        .pl(px(9. + category.depth.min(5) as f32 * 12.))
+        .pl(px(8. + category.depth.min(5) as f32 * 12.))
         .when(has_children, |row| {
             row.child(
                 button(("expand-category", id))
@@ -1144,9 +1154,9 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .px_5()
-            .pt_5()
-            .gap_3()
+            .px_4()
+            .pt_3()
+            .gap_2()
             .child(
                 h_flex()
                     .min_w_0()
@@ -1156,7 +1166,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(21.))
+                            .text_size(px(17.))
                             .font_semibold()
                             .child(title.to_owned()),
                     )
@@ -1165,7 +1175,7 @@ impl Workspace {
                             button("clear-recent")
                                 .outline()
                                 .small()
-                                .icon(IconName::Delete)
+                                .icon(glyph(Glyph::Remove))
                                 .label("清空最近")
                                 .on_click(
                                     cx.listener(|this, _, window, cx| {
@@ -1180,9 +1190,9 @@ impl Workspace {
                             .outline()
                             .small()
                             .icon(if self.grid {
-                                IconName::Menu
+                                glyph(Glyph::List)
                             } else {
-                                IconName::LayoutDashboard
+                                glyph(Glyph::Grid)
                             })
                             .tooltip(if self.grid {
                                 "切换到列表"
@@ -1199,13 +1209,23 @@ impl Workspace {
                 column.child(
                     h_flex()
                         .gap_2()
+                        .items_center()
                         .p_3()
                         .rounded_lg()
                         .bg(p.selection)
                         .text_color(p.accent)
                         .text_sm()
                         .child(Icon::new(IconName::TriangleAlert).flex_shrink_0())
-                        .child(error.clone()),
+                        .child(div().flex_1().min_w_0().child(error.clone()))
+                        .child(
+                            button("error-retry")
+                                .outline()
+                                .small()
+                                .label("重试")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.refresh(window, cx)),
+                                ),
+                        ),
                 )
             })
             .child(
@@ -1365,12 +1385,9 @@ impl Workspace {
         }
         let menu_view = entity.downgrade();
         let path = entry.path.clone();
-        let has_python = entry.kinds.contains(&Kind::Python) || entry.metadata.command.is_some();
-        let has_recent = !entry.metadata.last_run.is_empty() && !entry.metadata.recent_hidden;
-        let label = entry
-            .resource
-            .map(crate::resources::Format::label)
-            .unwrap_or(entry.kinds[0].label());
+        let has_python = entry_has_python(entry);
+        let has_recent = entry_has_recent(entry);
+        let label = entry_kind_label(entry);
         let entity = entity.downgrade();
         div()
             .id(("entry-container", index))
@@ -1383,8 +1400,8 @@ impl Workspace {
                     .relative()
                     .size_full()
                     .gap_3()
-                    .px_3()
-                    .rounded(px(12.))
+                    .px_2p5()
+                    .rounded(px(10.))
                     .cursor_pointer()
                     .hover(|row| row.bg(p.inset))
                     .when(selected, |row| {
@@ -1392,16 +1409,16 @@ impl Workspace {
                             div()
                                 .absolute()
                                 .left_0()
-                                .top(px(if self.dense { 9. } else { 16. }))
-                                .h(px(22.))
+                                .top(px(if self.dense { 7. } else { 13. }))
+                                .h(px(20.))
                                 .w(px(3.))
                                 .rounded_full()
                                 .bg(p.accent),
                         )
                     })
-                    .child(glyph(
+                    .child(icon_tile(
                         kind_icon(entry.kinds[0]),
-                        if self.dense { 28. } else { 35. },
+                        if self.dense { 26. } else { 30. },
                         if selected { p.surface } else { p.inset },
                         p.accent,
                     ))
@@ -1436,17 +1453,7 @@ impl Workspace {
                                     .child(context),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .rounded(px(6.))
-                            .bg(p.inset)
-                            .px_2()
-                            .py_0p5()
-                            .text_xs()
-                            .text_color(p.muted)
-                            .child(label),
-                    )
+                    .child(kind_tag(label, p))
                     .child(
                         Icon::new(IconName::ChevronRight)
                             .xsmall()
@@ -1467,7 +1474,7 @@ impl Workspace {
     }
 
     fn list_row_height(&self) -> f32 {
-        if self.dense { 46. } else { 62. }
+        if self.dense { 40. } else { 52. }
     }
 
     fn empty(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1492,7 +1499,7 @@ impl Workspace {
             .justify_center()
             .gap_3()
             .p_4()
-            .child(glyph(icon, 56., p.selection, p.accent))
+            .child(icon_tile(icon, 56., p.selection, p.accent))
             .child(div().text_size(px(18.)).font_semibold().child(title))
             .child(
                 div()
@@ -1540,7 +1547,12 @@ impl Workspace {
                     .justify_center()
                     .gap_2()
                     .p_6()
-                    .child(glyph(IconName::PanelRightOpen, 44., p.selection, p.accent))
+                    .child(icon_tile(
+                        IconName::PanelRightOpen,
+                        44.,
+                        p.selection,
+                        p.accent,
+                    ))
                     .child(div().text_sm().font_semibold().child("未选择条目"))
                     .child(
                         div()
@@ -1573,7 +1585,7 @@ impl Workspace {
                                 h_flex()
                                     .justify_between()
                                     .gap_2()
-                                    .child(glyph(kind_icon(kind), 42., p.primary, p.on_primary))
+                                    .child(icon_tile(kind_icon(kind), 42., p.primary, p.on_primary))
                                     .child(
                                         h_flex()
                                             .gap_1()
@@ -1624,19 +1636,9 @@ impl Workspace {
                                 ),
                             )
                             .child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .flex_wrap()
-                                    .children(entry.kinds.iter().map(|kind| {
-                                        div()
-                                            .rounded_full()
-                                            .bg(p.surface)
-                                            .px_2()
-                                            .py_0p5()
-                                            .text_xs()
-                                            .text_color(p.accent)
-                                            .child(kind.label())
-                                    })),
+                                h_flex().gap_1p5().flex_wrap().children(
+                                    entry.kinds.iter().map(|kind| kind_tag(kind.label(), p)),
+                                ),
                             )
                             .child(
                                 div()

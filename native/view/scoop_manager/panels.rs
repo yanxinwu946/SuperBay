@@ -1,7 +1,9 @@
-use gpui::{
-    App, AppContext, Context, Entity, IntoElement, Styled, Window, div, prelude::*, px,
-    uniform_list,
-};
+//! 集成视图弹窗：Scoop 设置、软件源管理、安装 Scoop。
+//!
+//! 这些方法挂在 [`HubView`] 上，与总览连接栏直接对接；命令执行走 [`super::perform`]，
+//! 本模块只负责收集参数、弹窗呈现与活动记录。
+
+use gpui::{App, Context, Entity, IntoElement, Window, div, prelude::*, px};
 use gpui_component::{
     ActiveTheme, Disableable, Sizable, StyledExt, WindowExt,
     button::ButtonVariants,
@@ -12,10 +14,11 @@ use gpui_component::{
 };
 use serde_json::Value;
 
-use super::{Manager, Operation, ScoopView, TaskState, input_root, pick_path, scoop};
+use super::{Manager, TaskState, hub::HubView, input_root, scoop};
 use crate::view::{
     Workspace, button,
     dialogs::{ConfirmDialog, dialog_frame, field},
+    launch_settings::pick_path,
 };
 
 #[derive(Default)]
@@ -24,336 +27,7 @@ struct ConfigPanel {
     values: Value,
 }
 
-impl ScoopView {
-    pub(super) fn select_all_results(&self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
-            let Some((operation, rows)) = &state.results else {
-                return;
-            };
-            let eligible = rows
-                .iter()
-                .enumerate()
-                .filter_map(|(index, row)| result_eligible(*operation, row).then_some(index));
-            let all_checked = eligible
-                .clone()
-                .all(|index| state.result_checked.contains(&index));
-            state.result_checked.clear();
-            if !all_checked {
-                state.result_checked.extend(eligible);
-            }
-            cx.notify();
-        });
-    }
-
-    fn run_result_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        if state.result_root.as_ref() != Some(&input_root(&self.root, cx)) {
-            return;
-        }
-        let Some((operation, rows)) = &state.results else {
-            return;
-        };
-        let mut values: Vec<_> = rows
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| state.result_checked.contains(index))
-            .filter_map(|(_, row)| result_target(*operation, row))
-            .collect();
-        values.sort_unstable();
-        values.dedup();
-        let action = if *operation == Operation::Search {
-            Operation::Install
-        } else {
-            Operation::Update
-        };
-        self.invoke_many(action, values, window, cx);
-    }
-
-    pub(super) fn result_table(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.state.read(cx);
-        let (operation, rows) = state.results.as_ref().expect("results are visible");
-        let operation = *operation;
-        let rows = rows.clone();
-        let count = rows.len();
-        let busy = state.busy;
-        let selected = state.result_checked.len();
-        let eligible = rows
-            .iter()
-            .filter(|row| result_eligible(operation, row))
-            .count();
-        let all_checked = eligible > 0 && selected == eligible;
-        let root = input_root(&self.root, cx);
-        let disabled =
-            busy || state.result_root.as_ref() != Some(&root) || !scoop::script(&root).is_file();
-        let entity = self.state.clone();
-        let focus = self.focus.clone();
-        let view = cx.weak_entity();
-        let line = cx.theme().border;
-        let muted = cx.theme().muted_foreground;
-        let package_table = matches!(operation, Operation::Search | Operation::Status);
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .px_5()
-            .gap_2()
-            .child(
-                h_flex()
-                    .h(px(35.))
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(div().font_semibold().child(operation.label()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(format!("{count} 项")),
-                    ),
-            )
-            .when(package_table && count > 0, |page| {
-                page.child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_sm()
-                                .text_color(muted)
-                                .child(format!("已选 {selected} 项")),
-                        )
-                        .child(
-                            button("clear-result-selection")
-                                .ghost()
-                                .small()
-                                .label("清空选择")
-                                .disabled(disabled || selected == 0)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.state.update(cx, |state, cx| {
-                                        state.result_checked.clear();
-                                        cx.notify();
-                                    })
-                                })),
-                        )
-                        .child(
-                            button("run-result-selection")
-                                .primary()
-                                .small()
-                                .label(if operation == Operation::Search {
-                                    "安装所选"
-                                } else {
-                                    "更新所选"
-                                })
-                                .disabled(disabled || selected == 0)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.run_result_selection(window, cx)
-                                })),
-                        ),
-                )
-            })
-            .when(count == 0, |body| {
-                body.child(div().p_4().text_sm().text_color(muted).child(
-                    if operation == Operation::Status {
-                        "本地软件源中没有可更新或需要处理的软件"
-                    } else {
-                        "没有找到匹配的软件"
-                    },
-                ))
-            })
-            .when(count > 0, |body| {
-                body.child(
-                    v_flex()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(line)
-                        .child(
-                            result_row()
-                                .border_b_1()
-                                .border_color(line)
-                                .text_color(muted)
-                                .when(package_table, |row| {
-                                    row.child(result_checkbox(
-                                        Checkbox::new("result-check-all")
-                                            .checked(all_checked)
-                                            .disabled(disabled || eligible == 0)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.select_all_results(cx)
-                                            })),
-                                    ))
-                                })
-                                .child(result_name("软件包"))
-                                .when(operation == Operation::Status, |row| {
-                                    row.child(super::cell("已安装", 112.))
-                                })
-                                .when(package_table, |row| {
-                                    row.child(super::cell("可用版本", 112.))
-                                })
-                                .child(div().flex_1().child(if operation == Operation::Search {
-                                    "软件源 / 匹配项"
-                                } else {
-                                    "状态"
-                                }))
-                                .when(package_table, |row| row.child(super::cell("操作", 65.))),
-                        )
-                        .child(
-                            uniform_list("scoop-object-results", count, move |range, _, cx| {
-                                let state = entity.read(cx);
-                                range
-                                    .filter_map(|index| {
-                                        let result = rows.get(index)?;
-                                        let note = [&result.source, &result.note]
-                                            .into_iter()
-                                            .filter(|value| !value.is_empty())
-                                            .map(String::as_str)
-                                            .collect::<Vec<_>>()
-                                            .join(" · ");
-                                        let action = if operation == Operation::Search {
-                                            Operation::Install
-                                        } else {
-                                            Operation::Update
-                                        };
-                                        let package = result_target(operation, result);
-                                        let enabled = !disabled && package.is_some();
-                                        let done = package
-                                            .as_deref()
-                                            .map(super::package_name)
-                                            .and_then(|key| state.marks.get(&key).copied())
-                                            .is_some_and(|mark| {
-                                                mark.operation == action
-                                                    && mark.state == TaskState::Done
-                                            });
-                                        let remote_source = (operation == Operation::Search
-                                            && package.is_none()
-                                            && result.source.contains("://"))
-                                        .then(|| result.source.clone());
-                                        let view = view.clone();
-                                        let checkbox_state = entity.clone();
-                                        let checkbox_focus = focus.clone();
-                                        let checked = state.result_checked.contains(&index);
-                                        Some(
-                                            result_row()
-                                                .border_b_1()
-                                                .border_color(line)
-                                                .when(package_table, |row| {
-                                                    row.child(result_checkbox(
-                                                        Checkbox::new(("result-check", index))
-                                                            .checked(checked)
-                                                            .disabled(!enabled)
-                                                            .on_click(
-                                                                move |checked, window, cx| {
-                                                                    checkbox_focus.focus(window);
-                                                                    checkbox_state.update(
-                                                                        cx,
-                                                                        |state, cx| {
-                                                                            if *checked {
-                                                                                state
-                                                                                    .result_checked
-                                                                                    .insert(index);
-                                                                            } else {
-                                                                                state
-                                                                                    .result_checked
-                                                                                    .remove(&index);
-                                                                            }
-                                                                            cx.notify();
-                                                                        },
-                                                                    );
-                                                                },
-                                                            ),
-                                                    ))
-                                                })
-                                                .child(
-                                                    result_name(result.name.clone())
-                                                        .font_semibold(),
-                                                )
-                                                .when(operation == Operation::Status, |row| {
-                                                    row.child(super::cell(
-                                                        result.current.clone(),
-                                                        112.,
-                                                    ))
-                                                })
-                                                .when(package_table, |row| {
-                                                    row.child(super::cell(
-                                                        result.latest.clone(),
-                                                        112.,
-                                                    ))
-                                                })
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_color(muted)
-                                                        .child(note),
-                                                )
-                                                .when(package_table, |row| {
-                                                    let action_button = if let Some(source) =
-                                                        remote_source
-                                                    {
-                                                        button(("result-action", index))
-                                                            .outline()
-                                                            .small()
-                                                            .w(px(65.))
-                                                            .label("添加源")
-                                                            .disabled(disabled)
-                                                            .tooltip(
-                                                                "先添加这个远程软件源，再搜索安装",
-                                                            )
-                                                            .on_click(move |_, window, cx| {
-                                                                let _ =
-                                                                    view.update(cx, |this, cx| {
-                                                                        this.buckets_panel_with(
-                                                                            Some(source.clone()),
-                                                                            window,
-                                                                            cx,
-                                                                        )
-                                                                    });
-                                                            })
-                                                    } else {
-                                                        button(("result-action", index))
-                                                            .outline()
-                                                            .small()
-                                                            .w(px(65.))
-                                                            .label(if done {
-                                                                if action == Operation::Install {
-                                                                    "已安装"
-                                                                } else {
-                                                                    "已更新"
-                                                                }
-                                                            } else {
-                                                                action.label()
-                                                            })
-                                                            .disabled(!enabled || done)
-                                                            .on_click(move |_, window, cx| {
-                                                                if let Some(package) = &package {
-                                                                    let _ = view.update(
-                                                                        cx,
-                                                                        |this, cx| {
-                                                                            this.invoke(
-                                                                                action,
-                                                                                package.clone(),
-                                                                                window,
-                                                                                cx,
-                                                                            )
-                                                                        },
-                                                                    );
-                                                                }
-                                                            })
-                                                    };
-                                                    row.child(action_button)
-                                                }),
-                                        )
-                                    })
-                                    .collect()
-                            })
-                            .flex_1()
-                            .min_h_0(),
-                        ),
-                )
-            })
-    }
-
+impl HubView {
     pub(super) fn settings_panel(&self, window: &mut Window, cx: &mut Context<Self>) {
         let root = input_root(&self.root, cx);
         let manager = self.state.clone();
@@ -704,7 +378,7 @@ impl ScoopView {
                 .unwrap_or_default()
                 .join("scoop")
         };
-        let root = cx.new(|cx| {
+        let root_input = cx.new(|cx| {
             InputState::new(window, cx).default_value(default.to_string_lossy().into_owned())
         });
         let global = cx.new(|cx| InputState::new(window, cx).placeholder("使用默认目录"));
@@ -715,8 +389,8 @@ impl ScoopView {
         let view = cx.weak_entity();
         let manager = self.state.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
-            let (root, global, cache, proxy, packages, slim) = (
-                root.clone(),
+            let (root_input, global, cache, proxy, packages, slim) = (
+                root_input.clone(),
                 global.clone(),
                 cache.clone(),
                 proxy.clone(),
@@ -731,7 +405,11 @@ impl ScoopView {
                 .child(
                     v_flex()
                         .gap_3()
-                        .child(path_field("scoop-install-root", "Scoop 安装目录", &root))
+                        .child(path_field(
+                            "scoop-install-root",
+                            "Scoop 安装目录",
+                            &root_input,
+                        ))
                         .child(path_field("scoop-install-global", "全局软件目录", &global))
                         .child(path_field("scoop-install-cache", "下载缓存目录", &cache))
                         .child(field("GitHub 加速地址", &proxy))
@@ -748,7 +426,7 @@ impl ScoopView {
                 )
                 .confirm_with("开始安装", move |_, window, cx| {
                     let options = scoop::InstallOptions {
-                        path: input_root(&root, cx),
+                        path: input_root(&root_input, cx),
                         global_path: global.read(cx).value().trim().into(),
                         cache_path: cache.read(cx).value().trim().into(),
                         github_proxy: proxy.read(cx).value().trim().into(),
@@ -765,7 +443,7 @@ impl ScoopView {
                         return false;
                     }
                     let install = manager.update(cx, |manager, cx| {
-                        let id = manager.begin_activity("安装 Scoop", None, Vec::new());
+                        let id = manager.begin_activity("安装 Scoop", &[]);
                         cx.notify();
                         id
                     });
@@ -819,55 +497,12 @@ impl ScoopView {
     }
 }
 
-fn result_eligible(operation: Operation, row: &scoop::ObjectRow) -> bool {
-    match operation {
-        Operation::Status => {
-            !row.latest.is_empty()
-                && !row.note.contains("Held package")
-                && !row.note.contains("Pinned")
-        }
-        Operation::Search => scoop::is_bucket_name(&row.source),
-        _ => false,
-    }
-}
-
-fn result_target(operation: Operation, row: &scoop::ObjectRow) -> Option<String> {
-    result_eligible(operation, row).then(|| {
-        if operation == Operation::Search {
-            format!("{}/{}", row.source, row.name)
-        } else {
-            row.name.clone()
-        }
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::suggested_bucket_name;
-
-    #[test]
-    fn remote_bucket_names_are_derived_from_urls() {
-        assert_eq!(
-            suggested_bucket_name("https://github.com/uJZk/Scoop-Koolar"),
-            "Scoop-Koolar"
-        );
-        assert_eq!(
-            suggested_bucket_name("https://github.com/LISSConsulting/scoop-bucket.git"),
-            "scoop-bucket"
-        );
-        assert_eq!(
-            suggested_bucket_name("https://example.com/not a bucket"),
-            ""
-        );
-    }
-}
-
 fn suggested_bucket_name(source: &str) -> String {
     let name = source
         .trim()
         .trim_end_matches('/')
         .trim_end_matches(".git")
-        .rsplit(|ch| ch == '/' || ch == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or_default();
     if scoop::is_bucket_name(name) {
@@ -875,10 +510,6 @@ fn suggested_bucket_name(source: &str) -> String {
     } else {
         String::new()
     }
-}
-
-fn result_checkbox(check: Checkbox) -> gpui::Div {
-    div().w(px(22.)).flex_shrink_0().child(check)
 }
 
 fn job<T: Send + 'static>(
@@ -992,9 +623,23 @@ fn config_label(key: &'static str) -> &'static str {
     }
 }
 
-fn result_row() -> gpui::Div {
-    h_flex().px_3().gap_3().h(px(38.)).w_full().text_sm()
-}
-fn result_name(name: impl Into<gpui::SharedString>) -> gpui::Div {
-    super::cell(name, 156.)
+#[cfg(test)]
+mod tests {
+    use super::suggested_bucket_name;
+
+    #[test]
+    fn remote_bucket_names_are_derived_from_urls() {
+        assert_eq!(
+            suggested_bucket_name("https://github.com/uJZk/Scoop-Koolar"),
+            "Scoop-Koolar"
+        );
+        assert_eq!(
+            suggested_bucket_name("https://github.com/LISSConsulting/scoop-bucket.git"),
+            "scoop-bucket"
+        );
+        assert_eq!(
+            suggested_bucket_name("https://example.com/not a bucket"),
+            ""
+        );
+    }
 }

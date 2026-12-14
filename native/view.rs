@@ -3,6 +3,7 @@ mod dialogs;
 mod entry_preview;
 mod file_actions;
 mod guide;
+mod icons;
 mod launch_settings;
 mod layout;
 mod notes;
@@ -41,7 +42,9 @@ const BUTTON_HEIGHT: f32 = 32.;
 
 fn button(id: impl Into<gpui::ElementId>) -> gpui_component::button::Button {
     use gpui::Styled as _;
-    gpui_component::button::Button::new(id).h(gpui::px(BUTTON_HEIGHT))
+    gpui_component::button::Button::new(id)
+        .h(gpui::px(BUTTON_HEIGHT))
+        .cursor_pointer()
 }
 
 /// Compare watcher paths and saved workspace roots on the same normalized key.
@@ -248,7 +251,7 @@ pub struct Workspace {
     error: Option<String>,
     watcher: Option<(RecommendedWatcher, Task<()>)>,
     backends: HashMap<PathBuf, launch::Backend>,
-    scoop_window: Option<gpui::WindowHandle<gpui_component::Root>>,
+    hub_window: Option<gpui::WindowHandle<gpui_component::Root>>,
     settings_window: Option<gpui::WindowHandle<gpui_component::Root>>,
     notes: HashMap<PathBuf, notes::Draft>,
     launch_preview: entry_preview::LaunchPreview,
@@ -333,7 +336,7 @@ impl Workspace {
             error,
             watcher: None,
             backends: HashMap::new(),
-            scoop_window: None,
+            hub_window: None,
             settings_window: None,
             notes: HashMap::new(),
             launch_preview: entry_preview::LaunchPreview::default(),
@@ -379,6 +382,23 @@ impl Workspace {
             Ok(()) => {
                 self.apply_theme(window, cx);
                 window.push_notification(message, cx);
+            }
+            Err(error) => Self::notify_error(error, window, cx),
+        }
+    }
+
+    fn set_terminal_shell(&mut self, shell: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings.as_mut() else {
+            return;
+        };
+        let message = match shell {
+            "powershell" => "默认终端已切换为 PowerShell",
+            _ => "默认终端已切换为命令提示符",
+        };
+        match settings.set_terminal_shell(shell) {
+            Ok(()) => {
+                window.push_notification(message, cx);
+                cx.notify();
             }
             Err(error) => Self::notify_error(error, window, cx),
         }

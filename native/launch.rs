@@ -712,14 +712,91 @@ fn runtime_segment(value: &Value) -> Result<&str> {
         .context("Scoop 包名与版本必须是有效的单一级目录名")
 }
 
-pub fn terminal_here(cwd: &Path, terminal: (&str, &str)) -> Result<()> {
+/// 打开终端时使用的交互式 Shell。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum TerminalShell {
+    #[default]
+    Cmd,
+    PowerShell,
+}
+
+impl TerminalShell {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "cmd" => Some(Self::Cmd),
+            "powershell" | "pwsh" => Some(Self::PowerShell),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Cmd => "cmd",
+            Self::PowerShell => "powershell",
+        }
+    }
+
+    /// 打开后保持窗口不退出的启动参数。
+    fn interactive(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Cmd => ("cmd.exe", "/d /k"),
+            Self::PowerShell => ("powershell.exe", "-NoLogo -NoExit"),
+        }
+    }
+}
+
+/// 在工作区目录打开终端，不注入任何运行时环境。
+pub fn terminal_here(cwd: &Path, terminal: (&str, &str), shell: TerminalShell) -> Result<()> {
+    open_shell(terminal, shell, cwd, None)
+}
+
+/// 以条目为单位打开终端：工作目录、绑定的 Scoop 运行时都来自这个条目，
+/// 保证和界面上直接启动时是同一套环境。
+pub fn terminal_for(entry: &Entry, terminal: (&str, &str), shell: TerminalShell) -> Result<()> {
+    let cwd = if entry.directory {
+        entry.path.as_path()
+    } else {
+        entry.path.parent().context("无法定位工作目录")?
+    };
+    let runtime = Runtime::read(&entry.metadata.runtime)?;
+    open_shell(terminal, shell, cwd, runtime.as_ref())
+}
+
+fn open_shell(
+    terminal: (&str, &str),
+    shell: TerminalShell,
+    cwd: &Path,
+    runtime: Option<&Runtime>,
+) -> Result<()> {
     if !cwd.is_dir() {
         bail!("工作目录不可用：{}", cwd.display());
     }
+    let (program, arguments) = shell.interactive();
+    // 绑定运行时后必须把环境一起带过去。外部终端（尤其是 Windows Terminal）
+    // 会把命令转交给已有进程执行，进程环境在这里会被丢掉，所以改成让命令自己
+    // 设置环境：和启动命令行工具时走的是同一条 encoded 路径。
+    let Some(runtime) = runtime else {
+        return if terminal.0.trim().is_empty() {
+            shell_execute(OsStr::new(program), arguments, cwd, false)
+        } else {
+            open_terminal(terminal, cwd, &format!("{program} {arguments}"))
+        };
+    };
     if terminal.0.trim().is_empty() {
-        return shell_execute(OsStr::new("cmd.exe"), "/d /k", cwd, false);
+        const CREATE_NEW_CONSOLE: u32 = 0x10;
+        let mut command = Command::new(program);
+        command
+            .raw_arg(arguments)
+            .current_dir(cwd)
+            .creation_flags(CREATE_NEW_CONSOLE);
+        runtime.configure(&mut command)?;
+        command
+            .spawn()
+            .with_context(|| format!("无法打开终端：{program}"))?;
+        return Ok(());
     }
-    open_terminal(terminal, cwd, "cmd.exe /d /k")
+    let encoded = runtime.encoded(OsStr::new(program), arguments, cwd)?;
+    open_terminal(terminal, cwd, &format!("powershell.exe {encoded}"))
 }
 
 pub fn terminal_path(terminal: &str) -> Result<PathBuf> {
@@ -736,8 +813,8 @@ pub fn terminal_path(terminal: &str) -> Result<PathBuf> {
             target = resolved;
         }
     }
-    if let Ok(shim) = fs::read_to_string(target.with_extension("shim")) {
-        if let Some(path) = shim
+    if let Ok(shim) = fs::read_to_string(target.with_extension("shim"))
+        && let Some(path) = shim
             .lines()
             .filter_map(|line| line.split_once('='))
             .find_map(|(key, value)| {
@@ -746,9 +823,8 @@ pub fn terminal_path(terminal: &str) -> Result<PathBuf> {
                     .then(|| PathBuf::from(value.trim().trim_matches('"')))
             })
             .filter(|path| path.is_file())
-        {
-            target = path;
-        }
+    {
+        target = path;
     }
     let name = crate::catalog::file_name(&target).to_ascii_lowercase();
     if name == "wezterm.exe" && target.with_file_name("wezterm-gui.exe").is_file() {
@@ -805,6 +881,14 @@ pub fn open_location(entry: &Entry) -> Result<()> {
             false,
         )
     }
+}
+
+/// 在资源管理器中打开一个目录。
+pub fn open_folder(path: &Path) -> Result<()> {
+    if !path.is_dir() {
+        bail!("目录不存在：{}", path.display());
+    }
+    shell_execute(path.as_os_str(), "", path, false)
 }
 
 #[cfg(test)]
@@ -901,6 +985,27 @@ mod tests {
             r#"--cwd "C:\Work Space" -- node.exe {cwd}"#
         );
         assert!(terminal_arguments("custom.exe", "{cwd}", cwd, program).is_err());
+    }
+
+    #[test]
+    fn terminal_shell_reads_only_known_values() {
+        assert_eq!(TerminalShell::parse("cmd"), Some(TerminalShell::Cmd));
+        assert_eq!(
+            TerminalShell::parse(" PowerShell "),
+            Some(TerminalShell::PowerShell)
+        );
+        assert_eq!(
+            TerminalShell::parse("pwsh"),
+            Some(TerminalShell::PowerShell)
+        );
+        assert_eq!(TerminalShell::parse(""), None);
+        assert_eq!(TerminalShell::parse("bash"), None);
+        assert_eq!(TerminalShell::Cmd.key(), "cmd");
+        assert_eq!(TerminalShell::default(), TerminalShell::Cmd);
+        assert_eq!(
+            TerminalShell::PowerShell.interactive(),
+            ("powershell.exe", "-NoLogo -NoExit")
+        );
     }
 
     #[test]

@@ -112,7 +112,9 @@ fn decode_text(bytes: &[u8]) -> Option<String> {
         .or_else(|| bytes.strip_prefix(&[0xfe, 0xff]).map(|bytes| (bytes, true)));
     let content = if let Some((bytes, big_endian)) = utf16 {
         let units: Vec<_> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 if big_endian {
                     u16::from_be_bytes([pair[0], pair[1]])

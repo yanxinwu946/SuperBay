@@ -13,6 +13,7 @@ use gpui_component::{
 };
 
 use super::*;
+use crate::view::icons::{Glyph, glyph};
 
 #[derive(Default)]
 pub(super) struct LaunchPreview {
@@ -393,7 +394,7 @@ fn advanced_menu(
             let (p, v) = (popover.clone(), view.clone());
             items = items.child(menu_item(
                 "more-runtime",
-                IconName::Frame,
+                glyph(Glyph::Terminal),
                 "运行环境与版本",
                 move |window, cx| {
                     let _ = p.update(cx, |popover, cx| popover.dismiss(window, cx));
@@ -444,7 +445,7 @@ fn advanced_menu(
 
 fn menu_item(
     id: &'static str,
-    icon: IconName,
+    icon: impl Into<gpui_component::Icon>,
     label: &'static str,
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {

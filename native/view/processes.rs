@@ -13,18 +13,18 @@ impl Workspace {
         let name = entry.name.clone();
         let input = cx
             .new(|cx| InputState::new(window, cx).default_value(entry.metadata.last_args.clone()));
-        let status =
-            self.backends
-                .get_mut(&path)
-                .and_then(|backend| match backend.child.try_wait() {
-                    Ok(None) => Some(("正在运行".to_owned(), true, backend.log.clone())),
-                    Ok(Some(status)) => Some((
-                        format!("已退出 · {}", status.code().unwrap_or_default()),
-                        false,
-                        backend.log.clone(),
-                    )),
-                    Err(error) => Some((error.to_string(), false, backend.log.clone())),
-                });
+        let status = self
+            .backends
+            .get_mut(&path)
+            .map(|backend| match backend.child.try_wait() {
+                Ok(None) => ("正在运行".to_owned(), true, backend.log.clone()),
+                Ok(Some(status)) => (
+                    format!("已退出 · {}", status.code().unwrap_or_default()),
+                    false,
+                    backend.log.clone(),
+                ),
+                Err(error) => (error.to_string(), false, backend.log.clone()),
+            });
         let running = status.as_ref().is_some_and(|(_, running, _)| *running);
         let view = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, _| {

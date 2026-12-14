@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
 mod autostart;
 mod catalog;
 mod diagnostics;
@@ -53,7 +54,7 @@ fn main() {
     diagnostics::init();
     diagnostics::info(concat!("SuperBay ", env!("CARGO_PKG_VERSION"), " 启动"));
     Application::new()
-        .with_assets(gpui_component_assets::Assets)
+        .with_assets(assets::Assets)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
             view::bind_keys(cx);

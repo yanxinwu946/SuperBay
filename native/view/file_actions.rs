@@ -156,19 +156,23 @@ impl Workspace {
         let Some(settings) = &self.settings else {
             return;
         };
-        let root = self
-            .selected_entry()
-            .map(|entry| {
-                if entry.directory {
-                    entry.path.as_path()
-                } else {
-                    entry.path.parent().unwrap_or(&entry.path)
-                }
-            })
-            .or(self.root.as_deref());
-        if let Some(root) = root
-            && let Err(error) = launch::terminal_here(root, settings.terminal())
-        {
+        let terminal = settings.terminal();
+        let default_shell =
+            launch::TerminalShell::parse(settings.terminal_shell()).unwrap_or_default();
+        // 选中条目时以它为单位开终端：目录、绑定的 Scoop 运行时、条目自己的 Shell
+        // 偏好都取自这一条，和直接启动它是同一套环境。
+        let result = match self.selected_entry() {
+            Some(entry) => {
+                let shell = launch::TerminalShell::parse(&entry.metadata.terminal_shell)
+                    .unwrap_or(default_shell);
+                launch::terminal_for(entry, terminal, shell)
+            }
+            None => match self.root.clone() {
+                Some(root) => launch::terminal_here(&root, terminal, default_shell),
+                None => return,
+            },
+        };
+        if let Err(error) = result {
             Self::notify_error(error, window, cx);
         }
     }

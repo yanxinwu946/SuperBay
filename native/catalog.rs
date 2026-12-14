@@ -97,6 +97,8 @@ pub struct Metadata {
     pub runtime: serde_json::Value,
     pub plans: Vec<serde_json::Value>,
     pub chosen_entry: Option<PathBuf>,
+    /// 条目级终端偏好：空字符串表示跟随设置。
+    pub terminal_shell: String,
 }
 
 #[derive(Clone)]
@@ -176,10 +178,10 @@ impl Catalog {
         let mut populated = vec![false; self.categories.len()];
         for entry in self.entries.iter().filter(|entry| entry.is_launchable()) {
             for path in self.categories[entry.category].path.ancestors() {
-                if let Some(&id) = paths.get(path) {
-                    if std::mem::replace(&mut populated[id], true) {
-                        break;
-                    }
+                if let Some(&id) = paths.get(path)
+                    && std::mem::replace(&mut populated[id], true)
+                {
+                    break;
                 }
             }
         }
