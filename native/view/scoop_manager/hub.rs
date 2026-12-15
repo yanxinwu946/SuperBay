@@ -520,24 +520,36 @@ impl HubView {
             .detach();
     }
 
-    /// 导出已安装清单：弹窗展示引用，支持复制与保存到文件。
+    /// 导出已安装清单：直接用库存里已解析的版本，不再让 Scoop 打印一遍。
+    ///
+    /// 新版 `scoop export` 输出的是 `{buckets, apps}` 对象而不是数组，靠文本解析
+    /// 既慢又脆；库存本身就是同一份事实，取当前版本即可。
     fn export_list(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let root = input_root(&self.root, cx);
-        if !scoop::script(&root).is_file() {
+        let mut list: Vec<String> = self
+            .state
+            .read(cx)
+            .versions
+            .iter()
+            .filter(|version| version.current)
+            .map(|version| {
+                if version.version.is_empty() {
+                    version.package.clone()
+                } else {
+                    format!("{}@{}", version.package, version.version)
+                }
+            })
+            .collect();
+        list.sort_unstable();
+        list.dedup();
+        if list.is_empty() {
+            Workspace::notify_error(
+                anyhow::anyhow!("库存里还没有已安装的软件，稍等刷新完成再导出"),
+                window,
+                cx,
+            );
             return;
         }
-        let task = cx
-            .background_executor()
-            .spawn(async move { scoop::export_list(&root) });
-        window
-            .spawn(cx, async move |cx| {
-                let result = task.await;
-                let _ = cx.update(|window, cx| match result {
-                    Ok(list) => open_export_dialog(list, window, cx),
-                    Err(error) => Workspace::notify_error(error, window, cx),
-                });
-            })
-            .detach();
+        open_export_dialog(list, window, cx);
     }
 
     /// 选择清单文件并导入：解析后二次确认再批量安装。

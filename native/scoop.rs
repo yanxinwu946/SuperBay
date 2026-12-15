@@ -879,32 +879,6 @@ pub fn checkup(root: &Path) -> Result<Vec<CheckupLine>> {
         .collect())
 }
 
-/// `scoop export`：把已安装包导出为 `name` 或 `name@version` 引用清单。
-pub fn export_list(root: &Path) -> Result<Vec<String>> {
-    let (value, _) = invoke_json(root, &["export"], false)?;
-    let rows = value
-        .as_array()
-        .context("Scoop 导出格式无法识别")?
-        .iter()
-        .filter_map(|row| {
-            let name = row["Name"].as_str()?;
-            if name.is_empty() {
-                return None;
-            }
-            let version = row["Version"].as_str().unwrap_or_default();
-            Some(if version.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{name}@{version}")
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut rows = rows;
-    rows.sort();
-    rows.dedup();
-    Ok(rows)
-}
-
 /// 从导入文件内容解析包引用：支持 JSON 数组（`[{"Name":..,"Version":..}]`）或纯文本每行一个 `name[@version]`。
 pub fn parse_import_content(content: &str) -> Vec<String> {
     if let Ok(value) = serde_json::from_str::<Value>(content) {
