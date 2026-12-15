@@ -4,7 +4,7 @@
 //! 包管理逻辑；版本读取、安装、更新等仍复用 [`super::perform`]。
 
 use gpui::{App, ClipboardItem, Div, Hsla, ParentElement, SharedString, Styled, Window, div, px};
-use gpui_component::{Sizable, StyledExt, WindowExt, button::Button, h_flex, tag::Tag};
+use gpui_component::{Sizable, StyledExt, WindowExt, button::Button, h_flex};
 
 use crate::scoop::{Env, Version};
 use crate::view::icons::{Glyph, glyph_xs};
@@ -31,6 +31,16 @@ pub(super) fn tint(button: Button, enabled: bool, color: Hsla) -> Button {
         button.text_color(color)
     } else {
         button
+    }
+}
+
+/// 行内图标取色：图标自己有 `text_color` 时不再跟随按钮文字色，
+/// 所以「可用 / 不可用」必须在取色这一层算清楚，禁用态压成弱化的中性灰。
+pub(super) fn shade(enabled: bool, color: Hsla, theme: &gpui_component::Theme) -> Hsla {
+    if enabled {
+        color
+    } else {
+        theme.muted_foreground.opacity(0.55)
     }
 }
 
@@ -69,26 +79,34 @@ pub(super) fn env_icon(env: Env) -> Glyph {
     }
 }
 
-/// 版本状态标签：当前 / 已冻结 / 历史，使用低饱和度描边样式。
-pub(super) fn status_tag(item: &Version) -> Tag {
-    let tag = if item.held {
-        Tag::warning().outline()
+/// 版本状态标签：当前 / 已冻结 / 历史，浅底圆点胶囊。
+///
+/// 早先用描边胶囊，深色底上看着像一个可以点进去的输入框；改成
+/// 「圆点承担颜色、文字保持中性同色」之后，状态和可点区域一眼能分开。
+/// 标签宽度随文字自适应，窄列里也不会被定宽容器拉变形。
+pub(super) fn status_tag(item: &Version, theme: &gpui_component::Theme) -> Div {
+    let (label, color) = if item.held {
+        ("已冻结", theme.warning)
     } else if item.current {
-        Tag::info().outline()
+        ("当前", theme.primary)
     } else {
-        Tag::secondary()
+        ("历史", theme.muted_foreground)
     };
-    tag.small().child(status_text(item))
-}
 
-fn status_text(item: &Version) -> &'static str {
-    if item.held {
-        "已冻结"
-    } else if item.current {
-        "当前"
-    } else {
-        "历史"
-    }
+    h_flex()
+        .h(px(20.))
+        // 统一最小宽度：同列里「当前」「已冻结」「历史」字数不同，
+        // 不设下限就会一排参差不齐。
+        .min_w(px(58.))
+        .px_2()
+        .gap_1()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(color.opacity(0.1))
+        .child(div().w(px(5.)).h(px(5.)).rounded_full().bg(color))
+        .child(div().text_xs().text_color(color).child(label))
 }
 
 /// 首页统计卡片：图标 + 标题同排，数值独占一行，提示语收在底部。

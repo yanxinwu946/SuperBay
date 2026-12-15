@@ -25,8 +25,8 @@ use gpui_component::{
 };
 
 use super::ui::{
-    self, ROW_HEIGHT, action_button, copy_log, env_icon, standard_button, stat_card, status_tag,
-    tint,
+    self, ROW_HEIGHT, action_button, copy_log, env_icon, shade, standard_button, stat_card,
+    status_tag, tint,
 };
 use super::{
     BoundMap, BoundTool, Manager, Sort, TaskState, batch_targets, cell, columns, input_root,
@@ -1492,10 +1492,16 @@ impl HubView {
                                 )
                                 .child(div().w(px(28.)).flex_shrink_0())
                                 .child(div().flex_1().min_w_0().child("软件"))
-                                .child(cell("版本", 120.))
+                                .child(cell("版本", 132.))
                                 .child(cell("来源", 82.))
-                                .child(cell("状态", 88.))
-                                .child(cell("体积", 80.))
+                                .child(cell("状态", 76.))
+                                .child(
+                                    h_flex()
+                                        .w(px(88.))
+                                        .flex_shrink_0()
+                                        .justify_end()
+                                        .child("体积"),
+                                )
                                 .child(
                                     h_flex()
                                         .w(px(176.))
@@ -1826,10 +1832,10 @@ impl HubView {
             .child(div().w(px(28.)).child(bar(12.)))
             .child(div().w(px(28.)).child(bar(12.)))
             .child(div().flex_1().child(bar(120.)))
-            .child(cell("", 120.).child(bar(72.)))
+            .child(cell("", 132.).child(bar(72.)))
             .child(cell("", 82.).child(bar(56.)))
-            .child(div().w(px(88.)).child(bar(56.)))
-            .child(cell("", 80.).child(bar(48.)))
+            .child(div().w(px(76.)).child(bar(56.)))
+            .child(h_flex().w(px(88.)).justify_end().child(bar(56.)))
             .child(div().w(px(176.)).child(bar(140.)))
             .into_any_element()
     }
@@ -1901,7 +1907,11 @@ impl HubView {
                 let t = target.clone();
                 tint(
                     action_button(button(("hub-update", row)).ghost())
-                        .icon(glyph(Glyph::Update))
+                        .icon(glyph(Glyph::Update).text_color(shade(
+                            !update_disabled,
+                            theme.success,
+                            theme,
+                        )))
                         .tooltip("更新"),
                     !update_disabled,
                     theme.success,
@@ -1922,11 +1932,16 @@ impl HubView {
                 let r = root_clone.clone();
                 let t = target.clone();
                 let (op, label) = hold_op;
+                let hold_enabled = !busy && connected;
                 tint(
                     action_button(button(("hub-hold", row)).ghost())
-                        .icon(glyph(Glyph::Freeze))
+                        .icon(glyph(Glyph::Freeze).text_color(shade(
+                            hold_enabled,
+                            hold_color,
+                            theme,
+                        )))
                         .tooltip(label),
-                    !busy && connected,
+                    hold_enabled,
                     hold_color,
                 )
                 .disabled(busy || !connected)
@@ -1944,12 +1959,17 @@ impl HubView {
                 let s = state_clone.clone();
                 let r = root_clone.clone();
                 let reset = reset_value.clone();
+                let reset_enabled = !busy && connected && !is_current;
                 el.child(
                     tint(
                         action_button(button(("hub-reset", row)).ghost())
-                            .icon(IconName::ChevronsUpDown)
+                            .icon(Icon::new(IconName::ChevronsUpDown).text_color(shade(
+                                reset_enabled,
+                                theme.primary,
+                                theme,
+                            )))
                             .tooltip("切换版本"),
-                        !busy && connected && !is_current,
+                        reset_enabled,
                         theme.primary,
                     )
                     .disabled(busy || !connected || is_current)
@@ -1968,7 +1988,11 @@ impl HubView {
                 let r = root_clone.clone();
                 let folder_item = item_clone.clone();
                 action_button(button(("hub-folder", row)).ghost())
-                    .icon(IconName::FolderOpen)
+                    .icon(Icon::new(IconName::FolderOpen).text_color(shade(
+                        connected,
+                        theme.foreground,
+                        theme,
+                    )))
                     .tooltip("打开目录")
                     .disabled(!connected)
                     .on_click(move |_, window, cx| {
@@ -1986,7 +2010,7 @@ impl HubView {
                 let cache_item = item_clone.clone();
                 let cache_state = state_clone.clone();
                 action_button(button(("hub-cache-pkg", row)).ghost())
-                    .icon(glyph(Glyph::Remove))
+                    .icon(glyph(Glyph::Remove).text_color(shade(connected, theme.warning, theme)))
                     .tooltip("清理该包缓存")
                     .text_color(if connected { theme.warning } else { muted })
                     .disabled(!connected)
@@ -2010,12 +2034,17 @@ impl HubView {
                 let r = root_clone.clone();
                 let uninstall_item = item_clone.clone();
                 let bound = bound_tools.clone();
+                let uninstall_enabled = !busy && connected;
                 el.child(
                     tint(
                         action_button(button(("hub-uninstall", row)).danger().ghost())
-                            .icon(IconName::Delete)
+                            .icon(Icon::new(IconName::Delete).text_color(shade(
+                                uninstall_enabled,
+                                theme.danger,
+                                theme,
+                            )))
                             .tooltip("卸载"),
-                        !busy && connected,
+                        uninstall_enabled,
                         theme.danger,
                     )
                     .disabled(busy || !connected)
@@ -2035,12 +2064,17 @@ impl HubView {
                 let s = state_clone.clone();
                 let r = root_clone.clone();
                 let cleanup_item = item_clone.clone();
+                let cleanup_enabled = !busy && connected;
                 el.child(
                     tint(
                         action_button(button(("hub-cleanup", row)).ghost())
-                            .icon(IconName::Redo)
+                            .icon(Icon::new(IconName::Redo).text_color(shade(
+                                cleanup_enabled,
+                                theme.danger,
+                                theme,
+                            )))
                             .tooltip("清理历史"),
-                        !busy && connected,
+                        cleanup_enabled,
                         theme.danger,
                     )
                     .disabled(busy || !connected)
@@ -2081,11 +2115,20 @@ impl HubView {
             .justify_center()
             .rounded(px(6.))
             .cursor_pointer()
-            .icon(Icon::new(if favorited {
-                IconName::Star
-            } else {
-                IconName::StarOff
-            }))
+            .icon(
+                Icon::new(if favorited {
+                    IconName::Star
+                } else {
+                    IconName::StarOff
+                })
+                // 收藏是行内唯一的「状态型」图标：亮起来才看得出这件软件被钉过，
+                // 未收藏时压到弱化的中性色，不与右侧操作抢注意力。
+                .text_color(if favorited {
+                    theme.warning
+                } else {
+                    muted.opacity(0.55)
+                }),
+            )
             .on_click(move |_, _, cx| {
                 star_state.update(cx, |manager, _| {
                     if manager.favorites.remove(&star_target) {
@@ -2106,20 +2149,23 @@ impl HubView {
                 star_state.update(cx, |_, cx| cx.notify());
             });
 
-        let version_cell = div()
-            .w(px(120.))
+        // 版本列横向排布：已装版本在前，可更新版本用箭头接在后面。
+        // 竖排两行会把 30px 的行高撑满，文字挤在一起反而看不清主次。
+        let version_cell = h_flex()
+            .w(px(132.))
             .flex_shrink_0()
-            .v_flex()
-            .gap_0p5()
+            .items_center()
+            .gap_1p5()
             .child(div().text_sm().truncate().child(item.version.clone()))
             .when_some(outdated.clone(), |cell, latest| {
-                cell.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.success)
-                        .truncate()
-                        .child(format!("→ {latest}")),
-                )
+                cell.child(div().text_xs().flex_shrink_0().text_color(muted).child("→"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.success)
+                            .truncate()
+                            .child(latest),
+                    )
             });
 
         let row_menu = {
@@ -2249,12 +2295,25 @@ impl HubView {
 
         let main = columns()
             .id(("hub-row", row))
+            .relative()
             .h(px(ROW_HEIGHT))
             .border_b_1()
             .border_color(line)
             .cursor_pointer()
             .hover(|row| row.bg(theme.muted))
             .when(selected, |row| row.bg(theme.accent))
+            // 选中态在行首补一条主色细条：仅靠背景色区分，浅色主题下几乎看不出来。
+            .when(selected, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .h_full()
+                        .w(px(2.))
+                        .bg(theme.primary),
+                )
+            })
             .child(
                 div()
                     .w(px(28.))
@@ -2305,18 +2364,25 @@ impl HubView {
                 .text_sm()
                 .text_color(muted),
             )
-            .child(div().w(px(88.)).flex_shrink_0().child(status_tag(item)))
             .child(
-                cell(
-                    if item.size_bytes == 0 {
-                        "—".into()
+                div()
+                    .w(px(76.))
+                    .flex_shrink_0()
+                    .child(status_tag(item, theme)),
+            )
+            .child(
+                // 体积是数字列，靠右对齐后个位数才能上下对齐，扫一眼就能比大小。
+                h_flex()
+                    .w(px(88.))
+                    .flex_shrink_0()
+                    .justify_end()
+                    .text_sm()
+                    .text_color(muted)
+                    .child(if item.size_bytes == 0 {
+                        "—".to_owned()
                     } else {
                         crate::resources::size_label(item.size_bytes)
-                    },
-                    80.,
-                )
-                .text_sm()
-                .text_color(muted),
+                    }),
             )
             .child(div().w(px(176.)).flex_shrink_0().child(actions))
             .on_click(move |event, window, cx| {
@@ -2436,7 +2502,7 @@ impl HubView {
                     .border_b_1()
                     .border_color(line)
                     .when(is_current, |row| row.bg(theme.background))
-                    .child(status_tag(&row_item))
+                    .child(status_tag(&row_item, &theme))
                     .child(
                         div()
                             .flex_1()
