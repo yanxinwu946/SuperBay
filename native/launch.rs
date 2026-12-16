@@ -6,48 +6,13 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
-    os::windows::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
 };
-use windows::{
-    Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-    core::PCWSTR,
-};
 
 use crate::catalog::Entry;
-
-fn wide(value: impl AsRef<OsStr>) -> Result<Vec<u16>> {
-    let mut value: Vec<u16> = value.as_ref().encode_wide().collect();
-    if value.contains(&0) {
-        bail!("启动参数包含无效字符");
-    }
-    value.push(0);
-    Ok(value)
-}
-
-fn shell_execute(target: &OsStr, args: &str, cwd: &Path, admin: bool) -> Result<()> {
-    let target = wide(target)?;
-    let args = wide(args)?;
-    let cwd = wide(cwd)?;
-    let verb = wide(if admin { "runas" } else { "open" })?;
-    // ShellExecuteW borrows these NUL-terminated buffers for this call only.
-    let code = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(target.as_ptr()),
-            PCWSTR(args.as_ptr()),
-            PCWSTR(cwd.as_ptr()),
-            SW_SHOWNORMAL,
-        )
-    }
-    .0 as isize;
-    if code <= 32 {
-        bail!("Windows 无法启动这个入口（错误码 {code}）");
-    }
-    Ok(())
-}
+use crate::platform::process::CommandPlatform;
+use crate::platform::shell;
 
 fn extension(path: &Path) -> String {
     path.extension()
@@ -222,11 +187,11 @@ pub fn start_backend(entry: &Entry, args: &str, logs: &Path) -> Result<Backend> 
     let stderr = stdout.try_clone()?;
     let mut command = Command::new(interpreter);
     command
-        .raw_arg(parameters)
+        .raw(parameters)
         .current_dir(cwd)
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONIOENCODING", "utf-8")
-        .creation_flags(0x08000000)
+        .hide_console()
         .stdin(std::process::Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
@@ -261,7 +226,7 @@ fn preferred_python(paths: &[PathBuf]) -> Option<PathBuf> {
 
 pub fn open_path(path: &Path) -> Result<()> {
     let cwd = path.parent().context("无法定位工作目录")?;
-    shell_execute(path.as_os_str(), "", cwd, false)
+    shell::execute(path.as_os_str(), "", cwd, false)
 }
 
 pub fn candidates(path: &Path) -> Vec<PathBuf> {
@@ -415,14 +380,14 @@ pub fn run(entry: &Entry, request: Request<'_>, terminal: (&str, &str)) -> Resul
             return runtime.launch(target, args, cwd, admin, keep_open);
         }
         if console && keep_open {
-            return shell_execute(
+            return shell::execute(
                 OsStr::new("cmd.exe"),
                 &keep_open_arguments(target, args),
                 cwd,
                 admin,
             );
         }
-        shell_execute(target, args, cwd, admin)
+        shell::execute(target, args, cwd, admin)
     };
     if request.chosen.is_none()
         && let Some(command) = command.filter(|command| !command.trim().is_empty())
@@ -430,7 +395,7 @@ pub fn run(entry: &Entry, request: Request<'_>, terminal: (&str, &str)) -> Resul
         let shortcut = Path::new(command.trim().trim_matches('"'));
         let shortcut = cwd.join(shortcut);
         if extension(&shortcut) == "lnk" && shortcut.is_file() {
-            return shell_execute(shortcut.as_os_str(), args, cwd, admin);
+            return shell::execute(shortcut.as_os_str(), args, cwd, admin);
         }
         let command = append_args(command, args);
         if let Some((program, parameters)) = direct_command(&command, shell) {
@@ -469,7 +434,7 @@ pub fn run(entry: &Entry, request: Request<'_>, terminal: (&str, &str)) -> Resul
         }
     });
     let Some(target) = target else {
-        return shell_execute(entry.path.as_os_str(), "", cwd, false);
+        return shell::execute(entry.path.as_os_str(), "", cwd, false);
     };
     let ext = extension(&target);
     let quoted = quote(&target);
@@ -515,7 +480,7 @@ pub fn run(entry: &Entry, request: Request<'_>, terminal: (&str, &str)) -> Resul
             let console = subsystem(&target) == Some(Subsystem::Console);
             invoke(target.as_os_str(), args, console, console)
         }
-        _ => shell_execute(target.as_os_str(), args, cwd, admin),
+        _ => shell::execute(target.as_os_str(), args, cwd, admin),
     }
 }
 
@@ -635,9 +600,8 @@ impl Runtime {
             } else {
                 encoded
             };
-            return shell_execute(OsStr::new("powershell.exe"), &encoded, cwd, true);
+            return shell::execute(OsStr::new("powershell.exe"), &encoded, cwd, true);
         }
-        const CREATE_NEW_CONSOLE: u32 = 0x10;
         let resolved = self.resolve(target)?;
         let (program, arguments) = if console && keep_open {
             (
@@ -648,10 +612,7 @@ impl Runtime {
             (resolved.into_os_string(), args.to_owned())
         };
         let mut command = Command::new(&program);
-        command
-            .raw_arg(&arguments)
-            .current_dir(cwd)
-            .creation_flags(if console { CREATE_NEW_CONSOLE } else { 0 });
+        command.raw(&arguments).current_dir(cwd).console(console);
         self.configure(&mut command)?;
         command.spawn().context("无法在绑定的环境中启动")?;
         Ok(())
@@ -777,18 +738,14 @@ fn open_shell(
     // 设置环境：和启动命令行工具时走的是同一条 encoded 路径。
     let Some(runtime) = runtime else {
         return if terminal.0.trim().is_empty() {
-            shell_execute(OsStr::new(program), arguments, cwd, false)
+            shell::execute(OsStr::new(program), arguments, cwd, false)
         } else {
             open_terminal(terminal, cwd, &format!("{program} {arguments}"))
         };
     };
     if terminal.0.trim().is_empty() {
-        const CREATE_NEW_CONSOLE: u32 = 0x10;
         let mut command = Command::new(program);
-        command
-            .raw_arg(arguments)
-            .current_dir(cwd)
-            .creation_flags(CREATE_NEW_CONSOLE);
+        command.raw(arguments).current_dir(cwd).console(true);
         runtime.configure(&mut command)?;
         command
             .spawn()
@@ -840,7 +797,7 @@ fn open_terminal((terminal, template): (&str, &str), cwd: &Path, command: &str) 
     let target = terminal_path(terminal)?;
     let name = crate::catalog::file_name(&target).to_ascii_lowercase();
     let arguments = terminal_arguments(&name, template, cwd, command)?;
-    shell_execute(target.as_os_str(), &arguments, cwd, false)
+    shell::execute(target.as_os_str(), &arguments, cwd, false)
 }
 
 fn terminal_arguments(name: &str, template: &str, cwd: &Path, command: &str) -> Result<String> {
@@ -872,9 +829,9 @@ pub fn open_location(entry: &Entry) -> Result<()> {
         bail!("路径不存在：{}", entry.path.display());
     }
     if entry.directory {
-        shell_execute(entry.path.as_os_str(), "", &entry.path, false)
+        shell::execute(entry.path.as_os_str(), "", &entry.path, false)
     } else {
-        shell_execute(
+        shell::execute(
             OsStr::new("explorer.exe"),
             &format!("/select,{}", quote(&entry.path)),
             entry.path.parent().context("无法定位工作目录")?,
@@ -888,7 +845,7 @@ pub fn open_folder(path: &Path) -> Result<()> {
     if !path.is_dir() {
         bail!("目录不存在：{}", path.display());
     }
-    shell_execute(path.as_os_str(), "", path, false)
+    shell::execute(path.as_os_str(), "", path, false)
 }
 
 #[cfg(test)]

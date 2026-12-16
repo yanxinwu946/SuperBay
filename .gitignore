@@ -20,3 +20,7 @@ Thumbs.db
 
 # Local agent workspace data
 /.workbuddy/
+
+# Local release bundles and binaries
+/dist/
+*.exe

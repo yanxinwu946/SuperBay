@@ -1,13 +1,17 @@
-//! Shared visual language for every SuperBay surface.
+//! Shared visual language for settings-like surfaces.
 //!
-//! One coherent set of tokens (radii, spacing, colour roles) so the workspace,
-//! the settings page, the Scoop workbench and every dialog feel like parts of
-//! the same product instead of separately styled tools.
+//! Tokens and components here are the single source of shape for the pages
+//! already migrated (starting with settings). The workspace, guide and dialogs
+//! still carry local styles and move over page by page.
 
 use gpui::{Div, Hsla, ParentElement, Styled, div, px};
 use gpui_component::{StyledExt, h_flex, v_flex};
 
 use super::icons::{Glyph, glyph};
+
+mod components;
+
+pub(super) use components::{card, notice, row, rows, segments, switch_row};
 
 /// Cards and panels.
 pub(super) const RADIUS_LG: f32 = 14.;

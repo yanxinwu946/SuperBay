@@ -46,6 +46,43 @@ impl Kind {
         }
     }
 
+    /// Stable code used by the on-disk catalog snapshot. Labels are localized,
+    /// so they must not be persisted.
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Python => 0,
+            Self::Go => 1,
+            Self::Node => 2,
+            Self::Java => 3,
+            Self::Rust => 4,
+            Self::DotNet => 5,
+            Self::Php => 6,
+            Self::Ruby => 7,
+            Self::Exe => 8,
+            Self::Script => 9,
+            Self::Shortcut => 10,
+            Self::Other => 11,
+            Self::Data => 12,
+        }
+    }
+    pub(crate) fn from_code(code: u8) -> Self {
+        match code {
+            0 => Self::Python,
+            1 => Self::Go,
+            2 => Self::Node,
+            3 => Self::Java,
+            4 => Self::Rust,
+            5 => Self::DotNet,
+            6 => Self::Php,
+            7 => Self::Ruby,
+            8 => Self::Exe,
+            9 => Self::Script,
+            10 => Self::Shortcut,
+            11 => Self::Other,
+            _ => Self::Data,
+        }
+    }
+
     fn detect(name: &str) -> Option<Self> {
         match name {
             "pyproject.toml" | "requirements.txt" | "setup.cfg" | "pipfile" | "poetry.lock"
@@ -146,9 +183,74 @@ impl Entry {
         self.reindex(category);
     }
 
-    pub fn score(&self, tokens: &[&str]) -> Option<u32> {
-        self.index.score(tokens)
+    /// Borrow the pre-computed search fields without cloning strings. The new
+    /// ranking engine lives in `crate::search`; this keeps pinyin generation in
+    /// one place so a 10k-entry query does not re-run it per keystroke.
+    pub(crate) fn search_fields(&self) -> SearchFields<'_> {
+        SearchFields {
+            name: &self.index.name,
+            phonetic: &self.index.phonetic,
+            initials: &self.index.initials,
+            aliases_and_tags: &self.index.aliases_and_tags,
+            note: &self.index.note,
+            context: &self.index.context,
+        }
     }
+    pub(crate) fn entry_type(&self) -> &'static str {
+        self.entry_type
+    }
+    pub(crate) fn note_head(&self) -> &str {
+        &self.note_head
+    }
+
+    /// Rebuild an entry from a cached scan. Metadata is intentionally left
+    /// empty: `catalog::merge` re-applies pins, tags and launch plans from the
+    /// database so a cache hit cannot serve stale user data.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn restore(
+        path: PathBuf,
+        name: String,
+        category: usize,
+        workspace: String,
+        directory: bool,
+        file_size: Option<u64>,
+        modified: Option<std::time::SystemTime>,
+        kinds: Vec<Kind>,
+        note: Option<PathBuf>,
+        excerpt: String,
+        note_head: String,
+        entry_type: &'static str,
+    ) -> Self {
+        let resource = (!entry_type.eq("tool") && kinds == [Kind::Data])
+            .then(|| crate::resources::Format::from_path(&path, directory));
+        Self {
+            path,
+            name,
+            category,
+            workspace,
+            directory,
+            resource,
+            file_size,
+            modified,
+            kinds,
+            note,
+            excerpt,
+            metadata: Metadata::default(),
+            entry_type,
+            note_head,
+            index: SearchRecord::default(),
+        }
+    }
+}
+
+/// Borrowed view of the strings the ranking engine matches against.
+pub(crate) struct SearchFields<'a> {
+    pub name: &'a str,
+    pub phonetic: &'a str,
+    pub initials: &'a str,
+    pub aliases_and_tags: &'a str,
+    pub note: &'a str,
+    pub context: &'a str,
 }
 
 #[derive(Clone)]
@@ -769,12 +871,12 @@ mod tests {
             .collect();
         assert_eq!(shared.len(), 1);
         assert_eq!(shared[0].workspace, "Primary");
-        assert!(shared[0].score(&["primary", "shared"]).is_some());
+        assert!(shared[0].search_fields().context.contains("primary"));
         assert!(
             catalog
                 .entries
                 .iter()
-                .any(|entry| entry.score(&["secondary", "extra"]).is_some())
+                .any(|entry| entry.search_fields().context.contains("secondary"))
         );
     }
 }
@@ -783,13 +885,10 @@ mod tests {
 struct SearchRecord {
     name: String,
     aliases_and_tags: String,
-    tags: String,
     context: String,
     note: String,
     phonetic: String,
     initials: String,
-    languages: String,
-    entry_type: &'static str,
 }
 
 impl SearchRecord {
@@ -825,7 +924,6 @@ impl SearchRecord {
                 "{} {aliases}",
                 entry.metadata.tags.replace(',', " ")
             )),
-            tags: normalize(&entry.metadata.tags),
             context: normalize(&format!(
                 "{} {category} {}",
                 entry.workspace,
@@ -833,84 +931,6 @@ impl SearchRecord {
             )),
             note: normalize(&entry.note_head),
             phonetic: normalize(&phonetic),
-            languages: normalize(
-                &entry
-                    .kinds
-                    .iter()
-                    .map(|kind| kind.label())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ),
-            entry_type: entry.entry_type,
         }
-    }
-
-    fn score(&self, tokens: &[&str]) -> Option<u32> {
-        let mut total = 0;
-        for &token in tokens {
-            if let Some(value) = token
-                .strip_prefix("lang:")
-                .or_else(|| token.strip_prefix("语言:"))
-            {
-                if value.is_empty() || !self.languages.contains(value) {
-                    return None;
-                }
-                total += 60;
-            } else if let Some(value) = token
-                .strip_prefix("tag:")
-                .or_else(|| token.strip_prefix("标签:"))
-            {
-                if value.is_empty() || !self.tags.contains(value) {
-                    return None;
-                }
-                total += 65;
-            } else if let Some(value) = token
-                .strip_prefix("type:")
-                .or_else(|| token.strip_prefix("类型:"))
-            {
-                let value = match value {
-                    "工具" => "tool",
-                    "文件" => "file",
-                    "目录" => "dir",
-                    value => value,
-                };
-                if value != self.entry_type {
-                    return None;
-                }
-            } else {
-                total += if token == self.name {
-                    120
-                } else if self.name.starts_with(token) {
-                    100
-                } else if self.name.contains(token) {
-                    80
-                } else if token == self.initials {
-                    70
-                } else if self.aliases_and_tags.contains(token) {
-                    65
-                } else if self.languages.contains(token) {
-                    55
-                } else if self.context.contains(token) {
-                    40
-                } else if self.phonetic.contains(token) {
-                    30
-                } else if (2..=12).contains(&token.len())
-                    && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
-                    && {
-                        let mut name = self.name.chars();
-                        token
-                            .chars()
-                            .all(|ch| name.any(|candidate| candidate == ch))
-                    }
-                {
-                    25
-                } else if self.note.contains(token) {
-                    15
-                } else {
-                    return None;
-                };
-            }
-        }
-        Some(total)
     }
 }

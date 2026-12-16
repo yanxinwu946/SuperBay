@@ -5,10 +5,11 @@ use gpui::{
 };
 use gpui_component::{
     ActiveTheme, Disableable, IconName, StyledExt, WindowExt, button::ButtonVariants, h_flex,
-    input::Input, kbd::Kbd, switch::Switch, v_flex,
+    input::Input, kbd::Kbd, v_flex,
 };
 
 use super::{launch_settings::pick_path, *};
+use crate::view::design::{card, notice, row, rows, segments, switch_row};
 use crate::view::icons::{Glyph, glyph};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -19,6 +20,18 @@ enum Tab {
     Workspaces,
     Scoop,
     About,
+}
+
+/// 「关于」页更新卡片的状态。只在设置窗口里存活，关掉重开就重新检查。
+#[derive(Clone)]
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate,
+    Available(crate::updater::Release),
+    Downloading,
+    Ready,
+    Failed(String),
 }
 
 impl Tab {
@@ -71,6 +84,7 @@ pub(super) struct SettingsPage {
     scoop: Entity<InputState>,
     hotkey_recording: Option<gpui::Subscription>,
     pub(super) hotkey_error: Option<gpui::SharedString>,
+    update: UpdateState,
 }
 
 impl SettingsPage {
@@ -117,6 +131,7 @@ impl SettingsPage {
             }),
             hotkey_recording: None,
             hotkey_error: None,
+            update: UpdateState::Idle,
         }
     }
 
@@ -315,6 +330,11 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn open_update_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_window_at(Some(Tab::About), window, cx);
+        cx.notify();
+    }
+
     pub(super) fn cancel_hotkey_recording(&mut self, cx: &mut Context<Self>) {
         if let Some(page) = self.settings_page.as_ref().and_then(|page| page.upgrade()) {
             page.update(cx, |page, cx| {
@@ -328,11 +348,24 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    fn set_auto_update(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings.as_mut() else {
+            return;
+        };
+        match settings.set_auto_update(enabled) {
+            Ok(()) => cx.notify(),
+            Err(error) => Self::notify_error(error, window, cx),
+        }
+    }
+}
+
 struct Ui {
     theme: String,
     terminal_shell: String,
     hotkey: String,
     start_minimized: bool,
+    auto_update: bool,
     named_only: bool,
     hide_empty: bool,
     presets: Vec<(String, std::path::PathBuf)>,
@@ -361,6 +394,59 @@ impl SettingsPage {
         cx.notify();
     }
 
+    fn check_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.update,
+            UpdateState::Checking | UpdateState::Downloading
+        ) {
+            return;
+        }
+        self.update = UpdateState::Checking;
+        cx.notify();
+        let task = cx.background_spawn(async { crate::updater::check(env!("CARGO_PKG_VERSION")) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.update = match result {
+                    Ok(Some(release)) => UpdateState::Available(release),
+                    Ok(None) => UpdateState::UpToDate,
+                    Err(error) => UpdateState::Failed(format!("{error:#}")),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let UpdateState::Available(release) = self.update.clone() else {
+            return;
+        };
+        self.update = UpdateState::Downloading;
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let dir = crate::updater::update_dir()?;
+            let archive = crate::updater::download(&release, &dir)?;
+            crate::updater::verify(&archive, &release.sha256)?;
+            let exe = std::env::current_exe().context("找不到当前程序路径")?;
+            crate::updater::stage_replace(&exe, &archive)?;
+            Ok::<(), anyhow::Error>(())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.update = match result {
+                    Ok(()) => UpdateState::Ready,
+                    Err(error) => UpdateState::Failed(format!("{error:#}")),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn page(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme();
         let tone = design::Tone::from_theme(theme);
@@ -380,6 +466,7 @@ impl SettingsPage {
                     .map(|settings| settings.hotkey().to_owned())
                     .unwrap_or_default(),
                 start_minimized: settings.is_some_and(|settings| settings.start_minimized()),
+                auto_update: settings.is_none_or(|settings| settings.auto_update()),
                 named_only: settings.is_some_and(|settings| settings.named_only()),
                 hide_empty: settings.is_some_and(|settings| settings.hide_empty_categories()),
                 presets: settings
@@ -994,6 +1081,92 @@ impl SettingsPage {
                 ))
             }
             Tab::About => {
+                let update = self.update.clone();
+                let status = match &update {
+                    UpdateState::Idle => "尚未检查".to_owned(),
+                    UpdateState::Checking => "正在检查…".to_owned(),
+                    UpdateState::UpToDate => "已是最新版本".to_owned(),
+                    UpdateState::Available(release) => format!("发现新版本 v{}", release.version),
+                    UpdateState::Downloading => "正在下载并校验…".to_owned(),
+                    UpdateState::Ready => "更新已就绪，退出后自动替换".to_owned(),
+                    UpdateState::Failed(error) => format!("更新失败 · {error}"),
+                };
+                let notes = match &update {
+                    UpdateState::Available(release) if !release.notes.trim().is_empty() => {
+                        Some(format!(
+                            "v{} · {}\n{}",
+                            release.version, release.published_at, release.notes
+                        ))
+                    }
+                    _ => None,
+                };
+                let action: AnyElement = match &update {
+                    UpdateState::Checking | UpdateState::Downloading => {
+                        button("settings-update-busy")
+                            .outline()
+                            .label("处理中…")
+                            .disabled(true)
+                            .into_any_element()
+                    }
+                    UpdateState::Available(_) => button("settings-update-install")
+                        .primary()
+                        .label("下载并安装")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.install_update(window, cx)),
+                        )
+                        .into_any_element(),
+                    UpdateState::Ready => button("settings-update-restart")
+                        .primary()
+                        .label("退出并更新")
+                        .on_click(|_, _, cx| cx.quit())
+                        .into_any_element(),
+                    _ => button("settings-update-check")
+                        .outline()
+                        .label("检查更新")
+                        .on_click(cx.listener(|this, _, window, cx| this.check_update(window, cx)))
+                        .into_any_element(),
+                };
+                let update_body: AnyElement = rows(
+                    tone,
+                    vec![
+                        row(
+                            "当前版本",
+                            Some("只替换程序本体，配置、数据与笔记都留在原处。"),
+                            tone,
+                            h_flex()
+                                .gap_3()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                                )
+                                .child(div().text_xs().text_color(tone.ink).child(status)),
+                        ),
+                        switch_row(
+                            "settings-auto-update",
+                            "自动检查更新",
+                            "启动十分钟后静默查一次，有新版本时只发一条通知。",
+                            ui.auto_update,
+                            false,
+                            tone,
+                            cx.listener(|this, enabled, window, cx| {
+                                let enabled = *enabled;
+                                this.commit(window, cx, |workspace, cx, window| {
+                                    workspace.set_auto_update(enabled, window, cx)
+                                })
+                            }),
+                        ),
+                        row(
+                            "更新通道",
+                            Some("GitHub Releases · 下载后先校验 SHA-256，再替换并重启。"),
+                            tone,
+                            action,
+                        ),
+                    ],
+                )
+                .into_any_element();
                 let data_body: AnyElement = match ui.config_dir.clone() {
                     Some(path) => {
                         let display = path.display().to_string();
@@ -1078,6 +1251,20 @@ impl SettingsPage {
                                     ))),
                             ),
                     )
+                    .child(card(
+                        tone,
+                        Glyph::Info,
+                        "版本更新",
+                        Some("更新来自 GitHub Releases，可用通道与当前系统架构一致。"),
+                        update_body,
+                    ))
+                    .children(notes.map(|notes| {
+                        v_flex().px_1().gap_1().children(
+                            notes.lines().take(8).map(|line| {
+                                div().text_xs().text_color(muted).child(line.to_owned())
+                            }),
+                        )
+                    }))
                     .child(card(
                         tone,
                         Glyph::Info,
@@ -1346,118 +1533,4 @@ impl SettingsPage {
             Self::notify_error(error, window, cx);
         }
     }
-}
-
-/// 一行设置：左侧标签与说明，右侧控件。
-fn row(
-    label: &'static str,
-    hint: Option<&'static str>,
-    tone: design::Tone,
-    control: impl IntoElement,
-) -> AnyElement {
-    h_flex()
-        .w_full()
-        .items_center()
-        .gap_6()
-        .py_3()
-        .child(
-            v_flex()
-                .w(px(196.))
-                .flex_shrink_0()
-                .gap_0p5()
-                .child(div().text_sm().text_color(tone.ink).child(label))
-                .when_some(hint, |this, hint| {
-                    this.child(div().text_xs().text_color(tone.muted).child(hint))
-                }),
-        )
-        .child(h_flex().flex_1().min_w_0().justify_end().child(control))
-        .into_any_element()
-}
-
-/// 卡片内的一组设置行，行间用细线分隔，最后一行不留尾巴。
-fn rows(tone: design::Tone, items: Vec<AnyElement>) -> impl IntoElement {
-    let last = items.len().saturating_sub(1);
-    v_flex().children(items.into_iter().enumerate().map(move |(index, item)| {
-        div()
-            .when(index != last, |this| {
-                this.border_b_1().border_color(tone.line)
-            })
-            .child(item)
-    }))
-}
-
-fn card(
-    tone: design::Tone,
-    icon: Glyph,
-    title: &'static str,
-    description: Option<&'static str>,
-    body: impl IntoElement,
-) -> impl IntoElement {
-    v_flex()
-        .w_full()
-        .rounded(px(design::RADIUS_LG))
-        .border_1()
-        .border_color(tone.line)
-        .bg(tone.surface)
-        .child(div().px_5().pt_4().pb_3().child(design::section_head(
-            icon,
-            title,
-            description,
-            tone,
-        )))
-        .child(div().px_5().pb_4().child(body))
-}
-
-/// 分段控制器外壳：浅底容器，内部按钮用 ghost / primary 表示选中。
-fn segments(tone: design::Tone, items: Vec<AnyElement>) -> impl IntoElement {
-    h_flex()
-        .gap_1()
-        .p_1()
-        .rounded(px(10.))
-        .bg(tone.inset)
-        .children(items)
-}
-
-fn switch_row(
-    id: &'static str,
-    title: &'static str,
-    description: &'static str,
-    checked: bool,
-    disabled: bool,
-    tone: design::Tone,
-    on_toggle: impl Fn(&bool, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    h_flex()
-        .w_full()
-        .gap_6()
-        .items_center()
-        .py_3()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_0p5()
-                .child(div().text_sm().text_color(tone.ink).child(title))
-                .child(div().text_xs().text_color(tone.muted).child(description)),
-        )
-        .child(
-            Switch::new(id)
-                .checked(checked)
-                .disabled(disabled)
-                .on_click(on_toggle),
-        )
-        .into_any_element()
-}
-
-fn notice(tone: design::Tone, color: gpui::Hsla, text: &'static str) -> impl IntoElement {
-    div()
-        .px_4()
-        .py_3()
-        .rounded(px(10.))
-        .border_1()
-        .border_color(tone.line)
-        .bg(tone.surface)
-        .text_xs()
-        .text_color(color)
-        .child(text)
 }

@@ -407,7 +407,7 @@ fn entry_menu(
             false,
         ))
         .item(item(
-            "预览",
+            "信息",
             Icon::new(IconName::Eye),
             Workspace::preview_selection,
             false,
@@ -1388,7 +1388,7 @@ impl Workspace {
                         |footer| {
                             footer
                                 .child(keycap("Space", p))
-                                .child("预览")
+                                .child("信息")
                                 .child(keycap("Enter", p))
                                 .child("打开")
                         },
@@ -1556,13 +1556,19 @@ impl Workspace {
             .p_4()
             .child(icon_tile(icon, 56., p.selection, p.accent))
             .child(div().text_size(px(18.)).font_semibold().child(title))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(p.muted)
-                    .text_center()
-                    .child("可以更换工作区、调整筛选，或按 Ctrl+K 搜索。"),
-            )
+            .child(div().text_xs().text_color(p.muted).text_center().child(
+                if self.query.is_empty() {
+                    format!(
+                        "按 {} 随时唤出，输入名称、拼音或标签开始搜索。",
+                        self.settings
+                            .as_ref()
+                            .map(Settings::hotkey)
+                            .unwrap_or("Ctrl+Alt+Space")
+                    )
+                } else {
+                    "没有匹配的条目，试试更短的关键词，或按 Ctrl+Shift+F 清空。".to_owned()
+                },
+            ))
             .when(self.root.is_none() && self.settings.is_some(), |empty| {
                 empty.child(
                     h_flex()
@@ -1595,9 +1601,8 @@ impl Workspace {
             .border_l_1()
             .border_color(p.line);
         let Some(entry) = self.selected_entry() else {
-            return motion::fade(
-                "detail-empty",
-                panel.child(
+            return panel
+                .child(
                     v_flex()
                         .size_full()
                         .items_center()
@@ -1618,10 +1623,8 @@ impl Workspace {
                                 .text_color(p.muted)
                                 .child("从列表中选择一个工具，查看它的路径与启动方式。"),
                         ),
-                ),
-                0.35,
-            )
-            .into_any_element();
+                )
+                .into_any_element();
         };
         let kind = entry.kinds[0];
         let panel = panel
@@ -1767,7 +1770,7 @@ impl Workspace {
                                                 .ghost()
                                                 .small()
                                                 .icon(IconName::Eye)
-                                                .label("预览")
+                                                .label("信息")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.preview_selection(window, cx)
                                                 })),
@@ -1807,7 +1810,7 @@ impl Workspace {
             .when(entry.directory, |panel| {
                 panel.child(self.note_panel(entry, cx))
             });
-        // 选中项一变内容就全换，短淡入让视线跟得上，不至于硬切。
-        motion::fade(format!("detail-{}", entry.name), panel, 0.35).into_any_element()
+        // 右侧详情随选中项直接切换，不再做淡入，避免连续选择时闪烁。
+        panel.into_any_element()
     }
 }

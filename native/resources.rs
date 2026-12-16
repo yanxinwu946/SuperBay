@@ -1,8 +1,4 @@
-use std::{
-    fs::File,
-    io::{self, Read},
-    path::Path,
-};
+use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Format {
@@ -85,54 +81,6 @@ pub fn plain_text(path: &Path) -> bool {
     )
 }
 
-pub fn read_text(path: &Path, limit: usize) -> io::Result<Option<(String, bool)>> {
-    if !plain_text(path) {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take((limit + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    let truncated = bytes.len() > limit;
-    bytes.truncate(limit);
-    Ok(decode_text(&bytes).map(|content| (content, truncated)))
-}
-
-pub fn read_full_text(path: &Path) -> io::Result<Option<String>> {
-    if !plain_text(path) {
-        return Ok(None);
-    }
-    std::fs::read(path).map(|bytes| decode_text(&bytes))
-}
-
-fn decode_text(bytes: &[u8]) -> Option<String> {
-    let utf16 = bytes
-        .strip_prefix(&[0xff, 0xfe])
-        .map(|bytes| (bytes, false))
-        .or_else(|| bytes.strip_prefix(&[0xfe, 0xff]).map(|bytes| (bytes, true)));
-    let content = if let Some((bytes, big_endian)) = utf16 {
-        let units: Vec<_> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| {
-                if big_endian {
-                    u16::from_be_bytes([pair[0], pair[1]])
-                } else {
-                    u16::from_le_bytes([pair[0], pair[1]])
-                }
-            })
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else if bytes.contains(&0) {
-        return None;
-    } else {
-        String::from_utf8_lossy(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
-            .into_owned()
-    };
-    Some(content)
-}
-
 pub fn size_label(size: u64) -> String {
     for (unit, bytes) in [
         ("GiB", 1024u64.pow(3)),
@@ -149,19 +97,9 @@ pub fn size_label(size: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
-    fn preview_decodes_utf16_and_limits_output() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("sample.txt");
-        let bytes: Vec<_> = [0xfe, 0xff]
-            .into_iter()
-            .chain("一二三".encode_utf16().flat_map(u16::to_be_bytes))
-            .collect();
-        fs::write(&path, bytes).unwrap();
-        assert_eq!(read_text(&path, 6).unwrap(), Some(("一二".into(), true)));
-        assert_eq!(read_full_text(&path).unwrap().as_deref(), Some("一二三"));
+    fn formats_are_inferred_from_extension() {
         assert_eq!(
             Format::from_path(Path::new("photo.PNG"), false),
             Format::Image

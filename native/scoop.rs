@@ -4,12 +4,13 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     env, fs,
     io::{BufRead, BufReader, Read},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
+
+use crate::platform::process::CommandPlatform;
 
 pub fn script(root: &Path) -> PathBuf {
     root.join("apps/scoop/current/bin/scoop.ps1")
@@ -742,7 +743,7 @@ pub fn status(root: &Path) -> Result<(Vec<ObjectRow>, String)> {
     Ok((rows, details))
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn execute_many(
     root: &Path,
     operation: Operation,
@@ -1202,11 +1203,25 @@ pub mod index {
             // 目录时间戳一变，说明有清单被增删改名，整个源才需要重新枚举。
             let dir_key = dir.to_string_lossy().into_owned();
             let stamp = fs::metadata(&dir).ok().map(|meta| mtime_millis(&meta));
+            // Windows 目录时间戳偶尔不随文件新增立即更新；再用条目数兜底，
+            // 否则刚写入的清单会被整源缓存漏掉。
+            let json_files = fs::read_dir(&dir).ok().map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| {
+                        entry
+                            .path()
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                    })
+                    .count()
+            });
             let rows = by_bucket.get(bucket.as_str());
             if let (Some(stamp), Some(rows)) = (stamp, rows)
                 && let Some((cached_stamp, cached_rows, _)) = buckets_cache.get(&dir_key)
                 && *cached_stamp == stamp
                 && *cached_rows == rows.len()
+                && json_files == Some(rows.len())
             {
                 scan.buckets += 1;
                 let mut restored: Vec<Manifest> = rows
@@ -1476,7 +1491,7 @@ exit $code
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .creation_flags(0x08000000)
+        .hide_console()
         .spawn()
         .context("无法启动 Scoop PowerShell")?;
     let capture = Arc::new(Mutex::new(Capture::default()));
@@ -1678,7 +1693,7 @@ if ($env:SUPERBAY_SCOOP_PACKAGES -and (Test-Path -LiteralPath $env:SUPERBAY_SCOO
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log.try_clone()?)
-        .creation_flags(0x08000000)
+        .hide_console()
         .status()
         .context("无法运行 xrgzs/scoop 安装脚本")?;
     Ok(Output {

@@ -8,6 +8,7 @@ use gpui::{App, SharedString, SystemNotification, SystemNotificationAction, Wind
 
 /// 通知上的动作按钮 id，与 `main.rs` 的响应处理约定一致。
 pub(crate) const OPEN_HUB: &str = "open-hub";
+pub(crate) const OPEN_UPDATE: &str = "open-update";
 
 /// Scoop 收尾通知：窗口在前台时保持安静（活动条已经写明结果），退回后台才把
 /// 结论送到通知中心；附一个「打开环境管理」按钮，点通知本体也能召回窗口。
@@ -28,6 +29,19 @@ pub(crate) fn scoop_task(
         actions: vec![SystemNotificationAction {
             id: OPEN_HUB.into(),
             label: "打开环境管理".into(),
+        }],
+    });
+}
+
+/// 后台检查发现新版本：只在通知中心留一条，点击直接落到「关于」里的更新卡片。
+pub(crate) fn update_available(cx: &App, version: &str) {
+    cx.show_system_notification(SystemNotification {
+        tag: "superbay-update".into(),
+        title: "SuperBay 有新版本".into(),
+        body: format!("v{version} 已发布，点击查看更新说明").into(),
+        actions: vec![SystemNotificationAction {
+            id: OPEN_UPDATE.into(),
+            label: "查看更新".into(),
         }],
     });
 }

@@ -1,25 +1,28 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
-mod autostart;
 mod catalog;
-mod clock;
 mod diagnostics;
-mod hotkey;
+mod index;
 mod launch;
 mod notify;
+mod platform;
 mod resources;
 mod scoop;
-mod single_instance;
+mod search;
 mod storage;
-mod tray;
+mod updater;
 mod view;
+
+// 旧路径继续可用，但实现只留在 platform 下。
+pub(crate) use platform::{autostart, clock, hotkey, single_instance, tray};
 
 use gpui::{
     App, AppContext, Bounds, Image, ImageFormat, WindowBounds, WindowOptions, point, px, size,
 };
 use gpui_component::{Root, WindowExt};
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 fn restored_bounds(placement: storage::WindowPlacement, cx: &App) -> Option<WindowBounds> {
     let bounds = Bounds::new(
@@ -54,6 +57,14 @@ fn main() {
     }
     diagnostics::init();
     diagnostics::info(concat!("SuperBay ", env!("CARGO_PKG_VERSION"), " 启动"));
+    diagnostics::info(format!(
+        "系统 {} {} · 数据目录 {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        storage::data_root()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|_| "未知".to_owned())
+    ));
     gpui_platform::application()
         .with_assets(assets::Assets)
         .run(|cx: &mut App| {
@@ -79,6 +90,21 @@ fn main() {
                 || preferences
                     .as_ref()
                     .is_some_and(storage::Settings::start_minimized);
+            if preferences
+                .as_ref()
+                .is_none_or(storage::Settings::auto_update)
+            {
+                // 启动后先让界面稳定十分钟，再静默检查一次；失败不打扰用户。
+                let executor = cx.background_executor().clone();
+                cx.spawn(async move |cx| {
+                    executor.timer(Duration::from_secs(600)).await;
+                    let check = executor.spawn(async { updater::check(env!("CARGO_PKG_VERSION")) });
+                    if let Ok(Some(release)) = check.await {
+                        cx.update(|cx| notify::update_available(cx, &release.version));
+                    }
+                })
+                .detach();
+            }
             let hotkey_setting = preferences
                 .as_ref()
                 .map(|settings| settings.hotkey().to_owned())
@@ -158,6 +184,9 @@ fn main() {
                         }
                         // 动作按钮「打开环境管理」直接落到面板，点通知本体只召回窗口。
                         let hub = response.action_id.as_deref() == Some(notify::OPEN_HUB);
+                        let update = response.action_id.as_deref() == Some(notify::OPEN_UPDATE)
+                            || (response.action_id.is_none()
+                                && response.tag.starts_with("superbay-update"));
                         let _ = notice_window.update(cx, |_, window, cx| {
                             tray::reveal(window);
                             window.activate_window();
@@ -165,6 +194,8 @@ fn main() {
                                 workspace.summon(window, cx);
                                 if hub {
                                     workspace.open_tray_hub(window, cx);
+                                } else if update {
+                                    workspace.open_update_settings(window, cx);
                                 }
                             });
                         });

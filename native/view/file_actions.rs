@@ -1,11 +1,7 @@
-use std::{fs, path::Path};
-
-use anyhow::Result;
-use gpui::{ClipboardItem, Modifiers, StyledImage, div, prelude::*, px};
-use gpui_component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
+use gpui::{ClipboardItem, Modifiers, Role, div, prelude::*, px};
+use gpui_component::{ActiveTheme as _, button::ButtonVariants, h_flex, v_flex};
 
 use super::*;
-use crate::resources;
 
 impl Workspace {
     pub(super) fn select_row(
@@ -177,6 +173,7 @@ impl Workspace {
         }
     }
 
+    /// 只读元数据信息卡。SuperBay 是启动器，这里不读取文件内容。
     pub(super) fn preview_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.group_selection.is_empty() || window.has_active_dialog(cx) {
             return;
@@ -184,180 +181,264 @@ impl Workspace {
         let Some(entry) = self.selected_entry() else {
             return;
         };
-        let path = entry.path.clone();
         let name = entry.name.clone();
-        let generation = self.generation;
-        let source = path.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { read_preview(&path) });
-        cx.spawn_in(window, async move |view, cx| {
-            let result = task.await;
-            let _ = cx.update(|window, cx| {
-                if !view
-                    .upgrade()
-                    .is_some_and(|view| view.read(cx).generation == generation)
-                    || window.has_active_dialog(cx)
-                {
-                    return;
-                }
-                match result {
-                    Ok(preview) => {
-                        window.open_dialog(cx, move |dialog, window, cx| {
-                            let source = source.clone();
-                            let copy = match &preview {
-                                Preview::Text(text, false, _) => Some(text.clone()),
-                                _ => None,
-                            };
-                            let dialog = super::dialogs::dialog_frame(dialog, window)
-                                .title(name.clone())
-                                .w(px(650.))
-                                .child(preview.element(cx));
-                            if !matches!(preview, Preview::Text(..)) {
-                                return dialog;
-                            }
-                            dialog.footer(h_flex().gap_2p5().justify_end().children({
-                                let (copy, source) = (copy.clone(), source.clone());
-                                vec![
-                                    super::dialogs::footer_button("copy-full-preview", "复制全文")
-                                        .outline()
-                                        .on_click(move |_, window, cx| {
-                                            if let Some(text) = &copy {
-                                                copy_preview(text.clone(), window, cx);
-                                                return;
-                                            }
-                                            let source = source.clone();
-                                            let task = cx.background_executor().spawn(async move {
-                                                resources::read_full_text(&source)
-                                            });
-                                            window
-                                                .spawn(cx, async move |cx| {
-                                                    let result = task.await;
-                                                    let _ = cx.update(|window, cx| match result {
-                                                        Ok(Some(text)) => {
-                                                            copy_preview(text, window, cx)
-                                                        }
-                                                        Ok(None) => window.push_notification(
-                                                            "文件已变更，无法复制全文",
-                                                            cx,
-                                                        ),
-                                                        Err(error) => Workspace::notify_error(
-                                                            error.into(),
-                                                            window,
-                                                            cx,
-                                                        ),
-                                                    });
-                                                })
-                                                .detach();
-                                        }),
-                                ]
-                            }))
-                        });
-                    }
-                    Err(error) => Self::notify_error(error, window, cx),
-                }
-            });
-        })
-        .detach();
-    }
-}
-
-fn copy_preview(text: String, window: &mut Window, cx: &mut App) {
-    cx.write_to_clipboard(ClipboardItem::new_string(text));
-    window.push_notification("全文已复制", cx);
-}
-
-enum Preview {
-    Text(String, bool, bool),
-    Image(PathBuf),
-    Folder(Vec<String>, bool),
-    File(u64),
-}
-
-impl Preview {
-    fn element(&self, cx: &mut App) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
-        let mono = cx.theme().mono_font_family.clone();
-        let body = v_flex().gap_1();
-        match self {
-            Self::Text(content, truncated, markdown) => body
-                .child(if *markdown {
-                    gpui_component::text::TextView::markdown("resource-markdown", content.clone())
-                        .selectable(true)
-                        .into_any_element()
-                } else {
+        let rows = info_rows(entry, &self.catalog);
+        let view = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let view = view.clone();
+            let dialog = super::dialogs::dialog_frame(dialog, window)
+                .title(format!("{name} · 信息"))
+                .w(px(680.))
+                .child(
                     div()
-                        .font_family(mono)
-                        .text_sm()
-                        .child(content.clone())
-                        .into_any_element()
-                })
-                .when(*truncated, |body| {
-                    body.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child("预览前 48 KiB，可复制完整文件"),
-                    )
-                }),
-            Self::Image(path) => body.child(
-                gpui::img(path.clone())
-                    .w_full()
-                    .h(px(370.))
-                    .object_fit(gpui::ObjectFit::Contain),
-            ),
-            Self::Folder(names, truncated) => body
-                .children(names.iter().map(|name| {
-                    h_flex()
-                        .gap_2()
-                        .child(Icon::new(IconName::File).small().text_color(muted))
-                        .child(div().truncate().child(name.clone()))
-                }))
-                .when(names.is_empty(), |body| body.child("空目录"))
-                .when(*truncated, |body| {
-                    body.child(div().text_xs().text_color(muted).child("仅显示前 100 项"))
-                }),
-            Self::File(size) => body.child(
-                div()
-                    .text_sm()
-                    .text_color(muted)
-                    .child(format!("文件大小 · {}", resources::size_label(*size))),
-            ),
-        }
+                        .id("entry-info-card")
+                        .role(Role::Dialog)
+                        .aria_label(format!("{name} 信息卡"))
+                        .max_h(px(440.))
+                        .overflow_y_scroll()
+                        .child(v_flex().gap_2().w_full().children(rows.iter().map(
+                            |(label, value)| {
+                                h_flex()
+                                    .gap_3()
+                                    .items_start()
+                                    .child(
+                                        div()
+                                            .w(px(64.))
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(*label),
+                                    )
+                                    .child(div().flex_1().min_w_0().text_sm().child(value.clone()))
+                            },
+                        ))),
+                );
+            let run = view.clone();
+            let location = view.clone();
+            let copy = view.clone();
+            let pin = view.clone();
+            let note = view.clone();
+            let metadata = view.clone();
+            dialog.footer(h_flex().gap_2().justify_end().children(vec![
+                    super::dialogs::footer_button("info-note", "备注")
+                        .outline()
+                        .on_click(move |_, window, cx| {
+                            let _ = note.update(cx, |this, cx| {
+                                window.close_dialog(cx);
+                                this.edit_note(window, cx);
+                            });
+                        }),
+                    super::dialogs::footer_button("info-metadata", "标签")
+                        .outline()
+                        .on_click(move |_, window, cx| {
+                            let _ = metadata.update(cx, |this, cx| {
+                                window.close_dialog(cx);
+                                this.metadata_dialog(window, cx);
+                            });
+                        }),
+                    super::dialogs::footer_button("info-pin", "固定")
+                        .outline()
+                        .on_click(move |_, window, cx| {
+                            let _ = pin.update(cx, |this, cx| {
+                                window.close_dialog(cx);
+                                this.toggle_pin(window, cx);
+                            });
+                        }),
+                    super::dialogs::footer_button("info-copy", "复制路径")
+                        .outline()
+                        .on_click(move |_, window, cx| {
+                            let _ = copy.update(cx, |this, cx| {
+                                this.copy_paths(window, cx);
+                            });
+                        }),
+                    super::dialogs::footer_button("info-location", "打开位置")
+                        .outline()
+                        .on_click(move |_, window, cx| {
+                            let _ = location.update(cx, |this, cx| {
+                                window.close_dialog(cx);
+                                this.location(window, cx);
+                            });
+                        }),
+                    super::dialogs::footer_button("info-run", "启动")
+                        .primary()
+                        .on_click(move |_, window, cx| {
+                            let _ = run.update(cx, |this, cx| {
+                                window.close_dialog(cx);
+                                this.run_selected(window, cx);
+                            });
+                        }),
+                ]))
+        });
     }
 }
 
-fn read_preview(path: &Path) -> Result<Preview> {
-    const LIMIT: usize = 48 * 1024;
-    let metadata = path.metadata()?;
-    if metadata.is_dir() {
-        let mut names: Vec<_> = fs::read_dir(path)?
-            .take(101)
-            .map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned()))
-            .collect::<std::io::Result<_>>()?;
-        let truncated = names.len() > 100;
-        names.truncate(100);
-        names.sort_unstable_by_key(|name| name.to_lowercase());
-        return Ok(Preview::Folder(names, truncated));
+fn entry_type_label(entry: &catalog::Entry) -> &'static str {
+    match entry.entry_type() {
+        "tool" => "工具",
+        "dir" => "目录",
+        _ => "文件",
     }
-    if !metadata.is_file() {
-        return Ok(Preview::File(metadata.len()));
+}
+
+/// 信息卡字段。只使用 `catalog::Entry` 已有元数据，不触碰文件系统。
+fn info_rows(entry: &catalog::Entry, catalog: &catalog::Catalog) -> Vec<(&'static str, String)> {
+    let mut rows = vec![
+        ("路径", entry.path.to_string_lossy().into_owned()),
+        (
+            "工作区",
+            if entry.workspace.is_empty() {
+                "未命名".into()
+            } else {
+                entry.workspace.clone()
+            },
+        ),
+        (
+            "分类",
+            catalog
+                .categories
+                .get(entry.category)
+                .map(|category| category.name.clone())
+                .unwrap_or_else(|| "未分类".into()),
+        ),
+        (
+            "类型",
+            format!(
+                "{} · {}",
+                entry_type_label(entry),
+                if entry.kinds.is_empty() {
+                    "文件".into()
+                } else {
+                    entry
+                        .kinds
+                        .iter()
+                        .map(|kind| kind.label())
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                }
+            ),
+        ),
+    ];
+    if let Some(extension) = entry.path.extension().and_then(|value| value.to_str()) {
+        rows.push(("扩展名", extension.to_ascii_lowercase()));
     }
-    let extension = resources::extension(path);
-    if metadata.len() <= 24 * 1024 * 1024
-        && matches!(
-            extension.as_str(),
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
-        )
-    {
-        return Ok(Preview::Image(path.to_owned()));
+    if let Some(size) = entry.file_size {
+        rows.push(("大小", crate::resources::size_label(size)));
     }
-    if let Some((content, truncated)) = resources::read_text(path, LIMIT)? {
-        return Ok(Preview::Text(
-            content,
-            truncated,
-            matches!(extension.as_str(), "md" | "markdown"),
+    if let Some(modified) = entry.modified {
+        rows.push((
+            "修改时间",
+            crate::clock::LocalTime::from_system(modified)
+                .map(|time| time.minute())
+                .unwrap_or_else(|| "未知".into()),
         ));
     }
-    Ok(Preview::File(metadata.len()))
+    if !entry.metadata.tags.trim().is_empty() {
+        rows.push((
+            "标签",
+            entry.metadata.tags.replace(',', " · ").trim().to_owned(),
+        ));
+    }
+    if !entry.metadata.aliases.is_empty() {
+        rows.push(("别名", entry.metadata.aliases.join(" · ")));
+    }
+    if !entry
+        .metadata
+        .command
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .is_empty()
+    {
+        rows.push((
+            "启动方式",
+            entry.metadata.command.clone().unwrap_or_default(),
+        ));
+    }
+    if entry.metadata.runs > 0 {
+        rows.push((
+            "最近启动",
+            format!("{} 次 · {}", entry.metadata.runs, entry.metadata.last_run),
+        ));
+    }
+    rows.push((
+        "固定",
+        if entry.metadata.pinned {
+            "已固定".into()
+        } else {
+            "未固定".into()
+        },
+    ));
+    if !entry.excerpt.trim().is_empty() {
+        rows.push(("备注", note_excerpt(&entry.excerpt, 160)));
+    }
+    rows
+}
+
+fn note_excerpt(text: &str, limit: usize) -> String {
+    let mut excerpt: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if excerpt.chars().count() > limit {
+        excerpt = excerpt.chars().take(limit).collect::<String>() + "…";
+    }
+    excerpt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::Kind;
+    use std::path::PathBuf;
+
+    fn entry(name: &str) -> catalog::Entry {
+        catalog::Entry::restore(
+            PathBuf::from(format!("D:/tools/{name}.exe")),
+            name.to_string(),
+            0,
+            "Test".to_string(),
+            false,
+            Some(1024),
+            None,
+            vec![Kind::Exe],
+            None,
+            String::new(),
+            String::new(),
+            "tool",
+        )
+    }
+
+    #[test]
+    fn info_rows_show_path_and_size_without_reading_files() {
+        let rows = info_rows(&entry("alpha"), &catalog::Catalog::default());
+        assert!(
+            rows.iter()
+                .any(|(label, value)| *label == "路径" && value.ends_with("alpha.exe"))
+        );
+        assert!(
+            rows.iter()
+                .any(|(label, value)| *label == "大小" && !value.is_empty())
+        );
+    }
+
+    #[test]
+    fn info_rows_omit_empty_tags_and_aliases() {
+        let rows = info_rows(&entry("alpha"), &catalog::Catalog::default());
+        assert!(!rows.iter().any(|(label, _)| *label == "标签"));
+        assert!(!rows.iter().any(|(label, _)| *label == "别名"));
+    }
+
+    #[test]
+    fn info_rows_show_pin_state() {
+        let mut entry = entry("alpha");
+        entry.metadata.pinned = true;
+        let rows = info_rows(&entry, &catalog::Catalog::default());
+        assert!(
+            rows.iter()
+                .any(|(label, value)| *label == "固定" && value == "已固定")
+        );
+    }
+
+    #[test]
+    fn note_excerpt_collapses_whitespace_and_truncates() {
+        assert_eq!(note_excerpt("a  b\nc", 160), "a b c");
+        assert_eq!(note_excerpt("abcdef", 3), "abc…");
+    }
 }

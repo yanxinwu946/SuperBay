@@ -283,6 +283,15 @@ impl Settings {
         self.set("theme", theme)
     }
 
+    /// 自动检查更新默认开启；关闭后只有手动点「检查更新」才访问网络。
+    pub fn auto_update(&self) -> bool {
+        self.values["auto_update"].as_bool().unwrap_or(true)
+    }
+
+    pub fn set_auto_update(&mut self, enabled: bool) -> Result<()> {
+        self.set_flag("auto_update", enabled)
+    }
+
     pub fn result_sort(&self) -> &str {
         self.values["result_sort"].as_str().unwrap_or_default()
     }
@@ -389,33 +398,7 @@ pub(crate) fn data_root() -> Result<PathBuf> {
     let base = env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .context("无法定位 Windows 本地应用数据目录")?;
-    let current = base.join("SuperBay");
-    let legacy = base.join("SuperGUI");
-    if !current.exists() && legacy.is_dir() {
-        let stage = tempfile::tempdir_in(&base)?;
-        let staged = stage.path().join("data");
-        copy_directory(&legacy, &staged)?;
-        if let Err(error) = fs::rename(&staged, &current)
-            && !current.is_dir()
-        {
-            return Err(error).context("无法迁移旧版 SuperGUI 数据");
-        }
-    }
-    Ok(current)
-}
-
-fn copy_directory(source: &Path, destination: &Path) -> Result<()> {
-    fs::create_dir(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            copy_directory(&entry.path(), &destination.join(entry.file_name()))?;
-        } else if kind.is_file() {
-            fs::copy(entry.path(), destination.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
+    Ok(base.join("SuperBay"))
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -483,29 +466,19 @@ impl Store {
         connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version != SCHEMA_VERSION {
-            Self::rebuild(&mut connection, path, version)?;
+            Self::rebuild(&mut connection)?;
         }
         Ok(connection)
     }
 
-    /// 结构对不上就整库重建：不写迁移，也不读旧列。旧库先备份成 `data.db.bak`，
-    /// 免得一次结构改动把收藏与笔记直接抹掉。
-    fn rebuild(connection: &mut Connection, path: &Path, from: i64) -> Result<()> {
+    /// 只支持当前结构。版本不一致就清空重建，不做旧数据迁移。
+    fn rebuild(connection: &mut Connection) -> Result<()> {
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        transaction.execute_batch(
-            "DROP TABLE IF EXISTS meta;
-             DROP TABLE IF EXISTS stats;
-             DROP TABLE IF EXISTS scoop_manifest;
-             DROP TABLE IF EXISTS scoop_size;
-             DROP TABLE IF EXISTS scoop_bucket;",
-        )?;
+        transaction.execute_batch(DROP_SCHEMA)?;
         transaction.execute_batch(SCHEMA)?;
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         transaction.commit()?;
-        if from > 0 {
-            let _ = fs::copy(path, path.with_extension("db.bak"));
-        }
         Ok(())
     }
 
@@ -513,6 +486,36 @@ impl Store {
         self.connection
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 读取一个命名空间下的缓存块。表里的数据都可丢弃，调用方必须能接受 `None`。
+    pub fn cache_get(&self, namespace: &str, key: &str) -> Result<Option<Vec<u8>>> {
+        let connection = self.connection();
+        let mut statement =
+            connection.prepare_cached("SELECT value FROM cache WHERE namespace=?1 AND key=?2")?;
+        let mut rows = statement.query(params![namespace, key])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(row.get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// 写入缓存块。单条上限由调用方控制，这里只做存储。
+    pub fn cache_put(&self, namespace: &str, key: &str, value: &[u8]) -> Result<()> {
+        self.connection().execute(
+            "INSERT INTO cache(namespace,key,value,updated_at) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            params![namespace, key, value, unix_seconds()],
+        )?;
+        Ok(())
+    }
+
+    pub fn cache_remove(&self, namespace: &str, key: &str) -> Result<()> {
+        self.connection().execute(
+            "DELETE FROM cache WHERE namespace=?1 AND key=?2",
+            params![namespace, key],
+        )?;
+        Ok(())
     }
 
     pub fn metadata(&self) -> Result<HashMap<String, Metadata>> {
@@ -891,8 +894,8 @@ pub fn path_key(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
 }
 
-/// 结构版本：只保留一版，改结构就改 `SCHEMA` 并把版本号加一。
-const SCHEMA_VERSION: i64 = 1;
+/// 结构版本。只维护当前一版；版本不一致时整库重建，不做迁移。
+const SCHEMA_VERSION: i64 = 2;
 
 /// 全部表结构。缓存表都可随时丢弃，删了只影响下次扫描速度。
 const SCHEMA: &str = "\
@@ -931,7 +934,22 @@ CREATE TABLE IF NOT EXISTS scoop_bucket(
     path TEXT PRIMARY KEY,
     stamp INTEGER NOT NULL,
     rows INTEGER NOT NULL,
-    measured_at INTEGER NOT NULL);";
+    measured_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS cache(
+    namespace TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value BLOB NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY(namespace, key));";
+
+/// 版本不一致时先清空，再从 `SCHEMA` 建唯一一版结构。
+const DROP_SCHEMA: &str = "\
+DROP TABLE IF EXISTS meta;
+DROP TABLE IF EXISTS stats;
+DROP TABLE IF EXISTS scoop_manifest;
+DROP TABLE IF EXISTS scoop_size;
+DROP TABLE IF EXISTS scoop_bucket;
+DROP TABLE IF EXISTS cache;";
 
 #[cfg(test)]
 mod tests {
@@ -1017,15 +1035,17 @@ mod tests {
     }
 
     #[test]
-    fn outdated_schema_is_backed_up_and_rebuilt() {
+    fn version_mismatch_rebuilds_the_single_current_schema() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("data.db");
         {
-            // 模拟上一版结构：缺列、版本号不同。
+            // 模拟旧版结构：缺列、版本号不同。
             let old = Connection::open(&path).unwrap();
             old.execute_batch(
                 "CREATE TABLE meta(path TEXT PRIMARY KEY,pinned INTEGER DEFAULT 0,hidden INTEGER);
-                 INSERT INTO meta(path,pinned) VALUES('d:\\tools\\fscan',1);",
+                 CREATE TABLE stats(path TEXT PRIMARY KEY,runs INTEGER DEFAULT 0,last_run TEXT);
+                 INSERT INTO meta(path,pinned) VALUES('d:\\tools\\fscan',1);
+                 INSERT INTO stats(path,runs,last_run) VALUES('d:\\tools\\fscan',3,'2026-01-02 03:04:05');",
             )
             .unwrap();
             old.pragma_update(None, "user_version", 9).unwrap();
@@ -1037,7 +1057,9 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        // 新结构可直接写全列，说明重建生效而不是残留在旧表上。
+
+        // 旧数据不迁移：重建后表是空的，但新结构可正常读写。
+        assert!(store.metadata().unwrap().is_empty(), "旧数据应随重建清空");
         store
             .record_run(Path::new(r"D:\Tools\runner.exe"), Some("--help"))
             .unwrap();
@@ -1047,7 +1069,34 @@ mod tests {
                 .unwrap()
                 .contains_key(&path_key(r"D:\Tools\runner.exe"))
         );
-        assert!(path.with_extension("db.bak").is_file());
+
+        // 缓存表随同一版结构一起建好。
+        store.cache_put("catalog", "root", b"ok").unwrap();
+        assert_eq!(
+            store.cache_get("catalog", "root").unwrap().as_deref(),
+            Some(&b"ok"[..])
+        );
+    }
+
+    #[test]
+    fn cache_blocks_round_trip_and_replace_existing_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(&temp.path().join("data.db")).unwrap();
+        assert!(store.cache_get("catalog", "root").unwrap().is_none());
+        store.cache_put("catalog", "root", b"one").unwrap();
+        store.cache_put("catalog", "root", b"two").unwrap();
+        assert_eq!(
+            store.cache_get("catalog", "root").unwrap().as_deref(),
+            Some(&b"two"[..])
+        );
+        store.cache_put("other", "root", b"three").unwrap();
+        assert_eq!(
+            store.cache_get("other", "root").unwrap().as_deref(),
+            Some(&b"three"[..])
+        );
+        store.cache_remove("catalog", "root").unwrap();
+        assert!(store.cache_get("catalog", "root").unwrap().is_none());
+        assert!(store.cache_get("other", "root").unwrap().is_some());
     }
 
     #[test]

@@ -36,6 +36,7 @@ use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::{
     catalog::{self, Catalog, Kind},
+    index::{self, Snapshot},
     launch,
     storage::{Settings, Store},
 };
@@ -112,19 +113,7 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 pub fn report_startup_error(error: &str) {
-    use windows::{
-        Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
-        core::{HSTRING, w},
-    };
-    // The message and caption outlive the synchronous call.
-    unsafe {
-        MessageBoxW(
-            None,
-            &HSTRING::from(error),
-            w!("SuperBay"),
-            MB_OK | MB_ICONERROR,
-        );
-    }
+    crate::platform::dialog::error(error);
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -284,7 +273,7 @@ impl Workspace {
         let dense = settings.as_ref().is_some_and(Settings::dense_results);
         let grid = settings.as_ref().is_some_and(Settings::grid_results);
         let search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、标签、笔记或拼音"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、拼音、标签、备注"));
         cx.subscribe_in(
             &search,
             window,
@@ -989,9 +978,22 @@ impl Workspace {
             scan_keys.insert(index, key);
             let name = name.clone();
             let root = root.clone();
+            let database = database.clone();
             tasks.push(executor.spawn(async move {
+                if let Ok(store) = Store::shared(&database)
+                    && let Ok(Some(snapshot)) = index::load(&store, &root)
+                    && index::fresh(&snapshot, &root)
+                {
+                    return (index, name, Ok(snapshot.to_catalog()), false);
+                }
                 let result = catalog::scan_workspace(&root, name.clone(), depth, named_only);
-                (index, name, result)
+                if let Ok(catalog) = &result
+                    && let Ok(store) = Store::shared(&database)
+                {
+                    let snapshot = Snapshot::from_catalog(catalog, &root);
+                    let _ = index::save(&store, &root, &snapshot);
+                }
+                (index, name, result, true)
             }));
         }
         cx.notify();
@@ -999,15 +1001,19 @@ impl Workspace {
             let mut unavailable = Vec::new();
             let mut refreshed = Vec::new();
             let mut failed_keys = Vec::new();
+            let mut scanned = 0usize;
             for task in tasks {
                 match task.await {
-                    (index, _, Ok(catalog)) => {
+                    (index, _, Ok(catalog), from_scan) => {
                         if let Some(key) = scan_keys.get(&index) {
                             refreshed.push((key.clone(), catalog.clone()));
                         }
+                        if from_scan {
+                            scanned += 1;
+                        }
                         parts[index] = Some(catalog);
                     }
-                    (index, name, Err(error)) => {
+                    (index, name, Err(error), _) => {
                         if let Some(key) = scan_keys.get(&index) {
                             failed_keys.push(key.clone());
                         }
@@ -1028,17 +1034,17 @@ impl Workspace {
                 )),
             };
             let catalogs: Vec<_> = parts.into_iter().flatten().collect();
-            let scanned = refreshed.len();
             let result = executor
                 .spawn(async move { catalog::merge(catalogs, &database) })
                 .await;
             match &result {
                 Ok(catalog) => crate::diagnostics::info(format!(
-                    "扫描完成 · {} 分类 / {} 条目 · {} ms · 重扫 {} 个工作区",
+                    "扫描完成 · {} 分类 / {} 条目 · {} ms · 重扫 {} / 复用 {} 个工作区",
                     catalog.categories.len(),
                     catalog.entries.len(),
                     started.elapsed().as_millis(),
-                    scanned
+                    scanned,
+                    refreshed.len().saturating_sub(scanned)
                 )),
                 Err(error) => crate::diagnostics::error(format!("扫描失败 · {error:#}")),
             }
@@ -1119,7 +1125,18 @@ impl Workspace {
     }
 
     fn rebuild(&mut self, reset: bool, cx: &mut Context<Self>) {
-        let tokens: Vec<_> = self.query.split_whitespace().collect();
+        let has_query = !self.query.trim().is_empty();
+        let query = has_query.then(|| crate::search::parse(&self.query));
+        let hits: Vec<Option<u32>> = query
+            .as_ref()
+            .map(|query| {
+                let mut scores = vec![None; self.catalog.entries.len()];
+                for hit in crate::search::rank(&self.catalog.entries, query, 0) {
+                    scores[hit.entry] = Some(hit.score);
+                }
+                scores
+            })
+            .unwrap_or_default();
         let mut ranked: Vec<_> = self
             .catalog
             .entries
@@ -1146,10 +1163,14 @@ impl Workspace {
                 {
                     return None;
                 }
-                Some((index, entry.score(&tokens)?))
+                let score = match &query {
+                    Some(_) => hits[index]?,
+                    None => 0,
+                };
+                Some((index, score))
             })
             .collect();
-        if !tokens.is_empty()
+        if has_query
             || self.scope == Scope::Recent
             || matches!(
                 self.sort,
@@ -1403,7 +1424,7 @@ impl Workspace {
         };
         let entry = &mut self.catalog.entries[id];
         if let Err(error) = launch::run(entry, request, settings.terminal()) {
-            Self::notify_error(error, window, cx);
+            Self::notify_error(anyhow::anyhow!(launch_failure(&error)), window, cx);
             return;
         }
         match Store::shared(&settings.database())
@@ -1438,6 +1459,28 @@ impl Workspace {
     }
 }
 
+fn launch_failure(error: &anyhow::Error) -> String {
+    let raw = format!("{error:#}");
+    let lower = raw.to_lowercase();
+    let reason = if lower.contains("os error 2")
+        || lower.contains("os error 3")
+        || lower.contains("找不到")
+        || lower.contains("not found")
+    {
+        "路径不存在或已被移动"
+    } else if lower.contains("os error 5")
+        || lower.contains("拒绝访问")
+        || lower.contains("access is denied")
+    {
+        "权限不足，可能被安全软件拦截"
+    } else if lower.contains("参数") || lower.contains("invalid argument") {
+        "启动参数不正确"
+    } else {
+        "启动失败"
+    };
+    format!("{reason}：{raw}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1452,5 +1495,29 @@ mod tests {
         let changed = HashSet::from(["d:\\work".to_owned()]);
         assert!(Workspace::cached_root(Some(&changed), "d:\\work", &cache).is_none());
         assert!(Workspace::cached_root(Some(&changed), "d:\\other", &cache).is_some());
+    }
+
+    #[test]
+    fn launch_failure_explains_missing_paths() {
+        let error = anyhow::anyhow!("启动 D:/gone.exe 失败：os error 2");
+        assert!(launch_failure(&error).starts_with("路径不存在"));
+    }
+
+    #[test]
+    fn launch_failure_explains_permission_errors() {
+        let error = anyhow::anyhow!("CreateProcess failed: 拒绝访问。 (os error 5)");
+        assert!(launch_failure(&error).starts_with("权限不足"));
+    }
+
+    #[test]
+    fn launch_failure_explains_invalid_arguments() {
+        let error = anyhow::anyhow!("invalid argument: --profile");
+        assert!(launch_failure(&error).starts_with("启动参数不正确"));
+    }
+
+    #[test]
+    fn launch_failure_falls_back_to_generic_reason() {
+        let error = anyhow::anyhow!("unknown failure");
+        assert!(launch_failure(&error).starts_with("启动失败"));
     }
 }
