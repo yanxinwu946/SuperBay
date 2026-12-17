@@ -101,29 +101,50 @@ impl Workspace {
             .command
             .clone()
             .filter(|command| !command.trim().is_empty());
-        let target = chosen.or(automatic);
+        let default_plan = plans.first().filter(|plan| {
+            plan["command"]
+                .as_str()
+                .is_some_and(|value| !value.trim().is_empty())
+        });
+        let default_plan_active = custom.is_none() && chosen.is_none() && default_plan.is_some();
 
-        let (source, shown, full) = match (&custom, &target) {
-            (Some(command), _) => ("固定命令", command.clone(), command.clone()),
-            (None, Some(target)) => (
-                "自动识别",
+        let (source, shown, full, mode) = if let Some(target) = &chosen {
+            (
+                "已选入口",
                 display_target(base, target).to_string_lossy().into_owned(),
                 target.to_string_lossy().into_owned(),
-            ),
-            (None, None) => (
-                "自动识别",
-                "打开文件夹".to_owned(),
-                entry.path.to_string_lossy().into_owned(),
-            ),
-        };
-        let mode = if custom.is_some() {
-            if entry.metadata.shell == "powershell" {
+                launch::entry_mode(target),
+            )
+        } else if let Some(command) = &custom {
+            let mode = if entry.metadata.shell == "powershell" {
                 "PowerShell"
             } else {
                 "命令提示符"
-            }
+            };
+            ("固定命令", command.clone(), command.clone(), mode)
+        } else if let Some(plan) = default_plan {
+            let name = plan["name"].as_str().unwrap_or("启动方式").to_owned();
+            let command = plan["command"].as_str().unwrap_or_default().to_owned();
+            let mode = if plan["shell_type"].as_str() == Some("powershell") {
+                "PowerShell"
+            } else {
+                "命令提示符"
+            };
+            ("首选启动方式", name, command, mode)
+        } else if let Some(target) = &automatic {
+            (
+                "自动识别",
+                display_target(base, target).to_string_lossy().into_owned(),
+                target.to_string_lossy().into_owned(),
+                launch::entry_mode(target),
+            )
         } else {
-            target.as_deref().map(launch::entry_mode).unwrap_or("")
+            (
+                "自动识别",
+                "打开文件夹".to_owned(),
+                entry.path.to_string_lossy().into_owned(),
+                "",
+            )
         };
 
         let can_switch = choices.len() > 1 && custom.is_none();
@@ -279,6 +300,9 @@ impl Workspace {
                                         });
                                     }),
                             )
+                            .when(index == 0 && default_plan_active, |line| {
+                                line.child(tag("默认", tone))
+                            })
                             .when(admin, |line| line.child(tag("管理员", tone)))
                             .child(
                                 button(("plan-run", index))

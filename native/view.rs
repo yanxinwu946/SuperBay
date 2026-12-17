@@ -1401,7 +1401,34 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let choice = self.catalog.entries[id].metadata.chosen_entry.clone();
+        let entry = &self.catalog.entries[id];
+        let choice = entry.metadata.chosen_entry.clone();
+        let has_command = entry
+            .metadata
+            .command
+            .as_deref()
+            .is_some_and(|command| !command.trim().is_empty());
+        let has_plan = entry
+            .metadata
+            .plans
+            .first()
+            .and_then(|plan| plan["command"].as_str())
+            .is_some_and(|command| !command.trim().is_empty());
+        // Enter and the primary button mean "start this entry". A saved launch
+        // method is more specific than opening the folder, so the first plan is
+        // the default action. Explicit candidates, arguments and elevation keep
+        // their existing ordering.
+        if chosen.is_none()
+            && args.is_none()
+            && !admin
+            && choice.is_none()
+            && !has_command
+            && has_plan
+        {
+            let path = entry.path.clone();
+            self.run_plan(path, 0, window, cx);
+            return;
+        }
         let request = launch::Request {
             args: args.unwrap_or_default(),
             elevate: admin,
