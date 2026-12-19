@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>搜索与浏览 · SuperBay 文档</title>
+<meta name="description" content="SuperBay 搜索的输入规则、七档评分、排序与容错、明确不支持的能力，以及浏览视图与信息卡。">
+<meta name="theme-color" content="#7b5cff">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="search">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+      <nav class="crumbs"><a href="index.html">文档</a><span class="sep">/</span><span>使用</span><span class="sep">/</span><span>搜索与浏览</span></nav>
+      <h1>搜索与浏览</h1>
+      <p class="lead">SuperBay 是启动器，不是文件管理器。搜索框里没有查询语言，也没有前缀语法：输入什么就匹配什么，越短越快。</p>
+      <div class="page-meta">
+        <span class="tag brand">零语法</span>
+        <span class="tag">万条 1.5 ms</span>
+        <a class="tag src" href="https://github.com/yanxinwu946/SuperBay/blob/main/docs/search.md" target="_blank" rel="noopener">源文档 ↗</a>
+      </div>
+
+      <h2 id="input">输入规则</h2>
+      <ul>
+        <li>直接输入<strong>名称、拼音、首字母、别名、标签或备注</strong>中的任意片段；</li>
+        <li>空格只用来分词，多个词之间是 <strong>AND</strong>：同一条目必须同时命中所有词；</li>
+        <li>空输入不排序，按最近使用或固定顺序返回；</li>
+        <li>大小写不敏感，中文按 NFKC 归一化，全角与半角视为同一字符。</li>
+      </ul>
+      <div class="callout">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.6"/></svg></span>
+        <p><span class="t">三个字符往往就够</span><code>csc</code> 能命中 <code>code-server-client</code>，<code>jt</code> 能命中「截图工具」——首字母与拼音都没有额外成本。</p>
+      </div>
+
+      <h2 id="scoring">评分规则</h2>
+      <p>每次输入都会给命中的条目重新打分，多个词命中时分数相加：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>命中方式</th><th>分数</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td>名称完全相等</td><td><strong>1000</strong></td><td>输入与条目名称完全一致</td></tr>
+            <tr><td>名称前缀</td><td>850</td><td>条目名称以输入开头</td></tr>
+            <tr><td>名称词首或拼音首字母</td><td>700</td><td>例如 <code>csc</code> 命中 <code>code-server-client</code></td></tr>
+            <tr><td>名称包含</td><td>550</td><td>输入出现在名称中间</td></tr>
+            <tr><td>拼音全拼</td><td>500</td><td>输入等于完整拼音串</td></tr>
+            <tr><td>拼音包含</td><td>480</td><td>输入是拼音串的一部分</td></tr>
+            <tr><td>别名或标签</td><td>400</td><td>别名、标签合并字段包含输入</td></tr>
+            <tr><td>模糊匹配</td><td>300</td><td>长度不少于 4 的词，允许一处编辑错误</td></tr>
+            <tr><td>路径上下文</td><td>200</td><td>工作区、分类、父目录路径包含输入</td></tr>
+            <tr><td>备注</td><td>100</td><td>备注内容包含输入</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>打分的顺序是有意为之：<strong>名称与拼音永远排在路径和备注之前</strong>，不会出现「搜一个工具名，结果全是路径相同的一堆条目」。</p>
+
+      <h2 id="ranking">排序与容错</h2>
+      <ul>
+        <li>先按<strong>分数降序</strong>，再按名称升序，最后按路径升序——连续输入时结果不会跳动；</li>
+        <li>模糊匹配只对长度不少于 4 的词启用，允许一处插入、删除、替换或相邻换位；短词不参与，避免噪声；</li>
+        <li>备注与路径的优先级低于名称、拼音、别名和标签；</li>
+        <li>返回条数由调用方决定，<code>limit = 0</code> 表示不截断。</li>
+      </ul>
+
+      <h2 id="limits">明确不支持</h2>
+      <div class="grid cols-2">
+        <div class="card">
+          <h3 style="margin-top:0">搜索框里没有的东西</h3>
+          <p style="margin-bottom:0">正则、通配路径、布尔 OR、<code>tag:</code>、<code>ext:</code>、<code>dm:</code> 之类字段前缀，以及排除操作符——都没有。</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">不会做的事</h3>
+          <p style="margin-bottom:0">不读取文件内容、不索引全文、不做全盘搜索；范围就是已加入工作区的条目。</p>
+        </div>
+      </div>
+      <p>需要按类型、体积或修改时间筛选时，用界面上的「全部类型」与排序菜单；输入为空时列表恢复全部条目。</p>
+
+      <h2 id="views">浏览与视图</h2>
+      <ul>
+        <li><strong>列表 / 网格</strong>两种视图随时切换，列表还分紧凑与舒展两种密度，都可调整排序；</li>
+        <li>方向键移动选择，<kbd>Ctrl</kbd> / <kbd>Shift</kbd> 多选，选中后可批量固定或批量复制路径；</li>
+        <li>右键条目可以「在资源管理器中定位」「在此打开终端」「复制路径」，终端会带上该条目绑定过的运行时环境；</li>
+        <li>固定的工具单独成组，<kbd>Ctrl</kbd> <kbd>D</kbd> 或右键即可固定 / 取消固定。</li>
+      </ul>
+      <p>「最近使用」按最后启动时间排列。右键单项「从最近中移除」，或点标题旁的「清空最近」；移除后仍保留累计启动次数，再次启动会重新回到列表。</p>
+
+      <h2 id="info-card">信息卡</h2>
+      <p>选中条目按 <kbd>Space</kbd>，或用详情面板的「信息」按钮打开。信息卡<strong>只读取扫描结果里已有的字段</strong>，不访问文件内容，也不生成缩略图。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>字段</th><th>来源</th></tr></thead>
+          <tbody>
+            <tr><td>图标、名称</td><td>条目扫描结果</td></tr>
+            <tr><td>完整路径</td><td>条目路径</td></tr>
+            <tr><td>工作区、分类</td><td>扫描时归属的工作区与分类</td></tr>
+            <tr><td>类型</td><td>启动入口类型（exe、脚本、工程）</td></tr>
+            <tr><td>扩展名、大小、修改时间</td><td>路径后缀与扫描元数据</td></tr>
+            <tr><td>标签、别名</td><td>你设置的元数据</td></tr>
+            <tr><td>启动方式摘要</td><td>保存过的命令</td></tr>
+            <tr><td>最近启动</td><td>启动次数与最后时间</td></tr>
+            <tr><td>备注</td><td>笔记摘要，最多 160 字</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>卡片里的动作只有：启动、打开所在文件夹、复制路径、编辑标签、编辑备注、固定 / 取消固定。不提供重命名、删除、移动或内容查看。</p>
+      <p><kbd>Esc</kbd> 关闭信息卡后焦点回到列表；卡片打开时焦点留在卡片内，不会跑到后面的搜索框。</p>
+
+      <h2 id="performance">索引与性能</h2>
+      <p>搜索只读内存，输入变化不会触发扫描。启动时优先读取数据库里的目录索引快照：指纹匹配就直接构建内存目录；快照失效、损坏或版本不符时回退全量扫描，扫完再覆盖快照。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>基准（10,000 条目录项）</th><th>均值</th><th>95% 区间</th></tr></thead>
+          <tbody>
+            <tr><td>精确命中 <code>tool-0042</code></td><td>1.58 ms</td><td>1.52 – 1.65 ms</td></tr>
+            <tr><td>一处编辑错误 <code>tool-0043x</code></td><td>1.50 ms</td><td>1.44 – 1.58 ms</td></tr>
+            <tr><td>双词查询 <code>tool 0042</code></td><td>2.22 ms</td><td>2.08 – 2.36 ms</td></tr>
+            <tr><td>查询解析</td><td>604 ns</td><td>585 – 625 ns</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:13.5px;color:var(--muted)">测量环境为 Ryzen 7 7735H / 31.2 GB / Windows 11，命令 <code>cargo bench --bench search_rank</code>。复现方式与关键优化见 <a href="build.html#bench">构建与架构 · 性能基准</a>。</p>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

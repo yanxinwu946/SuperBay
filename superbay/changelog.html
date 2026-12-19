@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>版本记录 · SuperBay 文档</title>
+<meta name="description" content="SuperBay 每个版本的用户可见变化：v0.3.0 的发布与数据底座，v0.2.0 的首个公开版本。">
+<meta name="theme-color" content="#7b5cff">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="changelog">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+      <nav class="crumbs"><a href="index.html">文档</a><span class="sep">/</span><span>参考</span><span class="sep">/</span><span>版本记录</span></nav>
+      <h1>版本记录</h1>
+      <p class="lead">只记录用户可见的变化。版本号遵循语义化版本：<code>主版本.次版本.修订号</code>。</p>
+      <div class="page-meta">
+        <span class="tag brand">当前 v0.3.0</span>
+        <a class="tag src" href="https://github.com/yanxinwu946/SuperBay/blob/main/CHANGELOG.md" target="_blank" rel="noopener">源文档 ↗</a>
+      </div>
+
+      <ul class="timeline">
+        <li id="v030">
+          <div class="vhead">
+            <span class="ver">v0.3.0</span>
+            <span class="when">2026-12</span>
+            <span class="tag brand">最新</span>
+          </div>
+          <p>发布与数据底座，并补齐搜索缓存、界面分层与精简构建。</p>
+
+          <h3>新增</h3>
+          <ul>
+            <li>设置「关于」页新增版本更新卡片：显示当前版本、检查更新、下载并安装、退出并更新。</li>
+            <li>启动十分钟后静默检查一次新版本；发现更新只发一条系统通知，点击直接打开更新卡片。可在设置中关闭自动检查。</li>
+            <li>更新包下载后先校验 SHA-256，校验不通过拒绝安装；替换在当前进程退出后进行，失败自动回滚并重启旧版本。</li>
+            <li>提供 Inno Setup 安装包：按用户安装，不需要管理员权限，卸载时可选择是否删除本地数据。</li>
+            <li>数据库结构升级到 v2，新增通用 <code>cache</code> 表，供目录索引等可丢弃缓存使用。</li>
+          </ul>
+
+          <h3>改进</h3>
+          <ul>
+            <li>搜索改为统一评分：名称、拼音、首字母、别名标签、路径与备注按同一套规则排序，支持长词容错，不再区分查询前缀。输入框提示同步为「名称、拼音、标签、备注」。</li>
+            <li>目录扫描结果写入数据库缓存；工作区指纹未变时直接复用，启动和切换工作区不再每次全量扫描。</li>
+            <li>设置页的卡片、设置行、开关行和分段控制器收进统一界面层，后续页面按同一套形状迁移。</li>
+            <li>Windows 调用收进 <code>platform</code> 边界：外部打开、错误框和子进程窗口策略不再散落在业务模块。</li>
+            <li>数据库结构只维护一版：版本不一致时整库重建，不做旧数据迁移。</li>
+            <li>启动日志补充系统、架构与数据目录，便于排查环境问题。</li>
+            <li>Release 构建以体积优先：<code>opt-level="z"</code>、fat LTO、panic abort，便携版约 14 MB。</li>
+          </ul>
+
+          <h3>发布</h3>
+          <ul>
+            <li>新增 <code>v*</code> 标签触发的发布流水线：测试 → release 构建 → 安装包 → 校验和 → GitHub Release。</li>
+            <li>Release 固定附带 <code>superbay.exe</code>、<code>SuperBay-&lt;版本&gt;-setup.exe</code> 与 <code>SHA256SUMS.txt</code>。</li>
+            <li>环境管理列表重做状态标签、列对齐与行内图标着色；软件源搜索改用本地清单索引。</li>
+          </ul>
+        </li>
+
+        <li id="v020">
+          <div class="vhead">
+            <span class="ver">v0.2.0</span>
+            <span class="when">2026-12-14</span>
+            <span class="tag">首个公开版本</span>
+          </div>
+          <p>工作区扫描、搜索、启动方式、笔记、Scoop 管理与托盘常驻——今天用到的骨架，在这一版就齐了。</p>
+          <ul>
+            <li>工作区扫描与分类侧栏；</li>
+            <li>名称、拼音、标签、备注搜索；</li>
+            <li>启动方式卡片与参数；</li>
+            <li>工具目录内笔记；</li>
+            <li>Scoop 管理与托盘常驻。</li>
+          </ul>
+        </li>
+      </ul>
+
+      <h2 id="semver">版本号约定</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>场景</th><th>怎么涨</th><th>示例</th></tr></thead>
+          <tbody>
+            <tr><td>修 bug、小改进</td><td>修订号 +1</td><td><code>0.3.1</code></td></tr>
+            <tr><td>新功能、结构升级</td><td>次版本 +1</td><td><code>0.4.0</code></td></tr>
+            <tr><td>预发布</td><td>追加 <code>-rc.N</code></td><td><code>0.3.0-rc.1</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>更新器把 <code>-rc</code> 视为低于同号正式版。发布由打标签触发，流程见 <a href="build.html#release">构建与架构 · 发布流程</a>。</p>
+
+      <div class="callout">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.6"/></svg></span>
+        <p>升级前请备份 <code>data.db</code>：跨版本升级会重建数据库、不迁移旧记录，见 <a href="data.html#schema">数据库结构</a>。</p>
+      </div>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

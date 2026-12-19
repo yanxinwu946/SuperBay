@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>构建与架构 · SuperBay 文档</title>
+<meta name="description" content="SuperBay 的源码构建、模块分层、Windows 平台边界、界面层约定、性能基准、发布流程与第三方依赖。">
+<meta name="theme-color" content="#7b5cff">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="build">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+      <nav class="crumbs"><a href="index.html">文档</a><span class="sep">/</span><span>开发</span><span class="sep">/</span><span>构建与架构</span></nav>
+      <h1>构建与架构</h1>
+      <p class="lead">一个 Rust + GPUI 的 Windows 原生应用，分成三圈：界面、业务、平台边界。这份文档写给维护者，也给想读懂代码的人一张地图。</p>
+      <div class="page-meta">
+        <span class="tag brand">Rust · GPUI</span>
+        <span class="tag">MIT</span>
+        <a class="tag src" href="https://github.com/yanxinwu946/SuperBay" target="_blank" rel="noopener">仓库 ↗</a>
+      </div>
+
+      <h2 id="build">从源码构建</h2>
+      <p>需要 Rust MSVC 工具链和 Visual Studio C++ Build Tools。</p>
+      <div class="code">
+        <div class="code-head"><span class="lang">powershell</span><button class="copy" type="button">复制</button></div>
+        <pre><code><span class="c"># 体积优先的 release 构建</span>
+cargo build --release --locked
+
+<span class="c"># 运行</span>
+.\target\release\superbay.exe
+
+<span class="c"># 提交前的三道门</span>
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked
+cargo test --locked</code></pre>
+      </div>
+      <p>开发版把依赖包编译到 <code>opt-level = 2</code>、应用本体保持 <code>1</code>：GPUI 的依赖在 0 级优化下慢到影响输入与滚动，这样改完即编译、编译完即可交互。</p>
+      <p>Release 配置刻意压体积：<code>opt-level = "z"</code>、fat LTO、<code>codegen-units = 1</code>、<code>panic = "abort"</code>、strip，因此便携版约 14 MB。</p>
+
+      <h2 id="modules">模块分层</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>模块</th><th>职责</th></tr></thead>
+          <tbody>
+            <tr><td><code>native/catalog.rs</code></td><td>扫描、识别入口与工程标记、合集判定、分类归属</td></tr>
+            <tr><td><code>native/search/</code></td><td>纯函数搜索核心：解析、评分、排序、容错</td></tr>
+            <tr><td><code>native/index/</code></td><td>目录索引快照的读取、指纹校验与回退全量扫描</td></tr>
+            <tr><td><code>native/launch.rs</code></td><td>启动命令拼装、参数、进程与后台运行</td></tr>
+            <tr><td><code>native/scoop.rs</code></td><td>Scoop 读写：清单、版本、冻结与软件源</td></tr>
+            <tr><td><code>native/storage.rs</code></td><td>设置（YAML）与 SQLite 元数据、结构版本</td></tr>
+            <tr><td><code>native/updater/</code></td><td>版本检查、下载、SHA-256 校验与替换脚本</td></tr>
+            <tr><td><code>native/platform/</code></td><td>Windows 调用唯一入口：热键、托盘、Shell、注册表、单实例</td></tr>
+            <tr><td><code>native/view/</code></td><td>界面与交互；<code>view/design/</code> 提供统一的卡片与设置行</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="platform">平台边界</h2>
+      <p>Windows 相关的调用集中在 <code>native/platform/</code>。业务模块只表达意图，不直接写 Win32 调用、注册表路径或 <code>creation_flags</code>。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>模块</th><th>对外能力</th><th>直接依赖</th></tr></thead>
+          <tbody>
+            <tr><td><code>platform::autostart</code></td><td>开机自启的读写</td><td>注册表</td></tr>
+            <tr><td><code>platform::clock</code></td><td>单调时钟</td><td><code>windows</code></td></tr>
+            <tr><td><code>platform::dialog</code></td><td>启动早期的原生错误框</td><td><code>MessageBoxW</code></td></tr>
+            <tr><td><code>platform::hotkey</code></td><td>全局热键注册与事件</td><td><code>windows</code></td></tr>
+            <tr><td><code>platform::process</code></td><td>隐藏窗口 / 新开控制台</td><td><code>CommandExt</code></td></tr>
+            <tr><td><code>platform::shell</code></td><td>用默认程序打开路径、提权启动</td><td><code>ShellExecuteW</code></td></tr>
+            <tr><td><code>platform::single_instance</code></td><td>单实例互斥</td><td><code>windows</code></td></tr>
+            <tr><td><code>platform::tray</code></td><td>托盘图标与菜单</td><td><code>windows</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h3>规则</h3>
+      <ul>
+        <li><code>native/platform/</code> 以外不出现 <code>use windows::</code>、<code>MessageBoxW</code>、<code>ShellExecuteW</code> 或注册表 API；</li>
+        <li>子进程窗口策略统一用 <code>CommandPlatform</code> 的 <code>hide_console()</code> / <code>console(bool)</code>，不传 <code>0x08000000</code> 这类常量；</li>
+        <li>打开路径、URL、提权启动统一走 <code>platform::shell::execute</code>；</li>
+        <li>平台层返回 <code>anyhow::Result</code> 或明确事件，不把 Win32 错误码抛给界面；错误文案在这一层转成可读中文；</li>
+        <li>新增平台能力时先加模块和最小接口，再改调用方。</li>
+      </ul>
+
+      <h2 id="design">界面层</h2>
+      <p>界面的形状由 <code>native/view/design/</code> 提供，页面只负责内容——把设置页、工作台和对话框收敛到同一套卡片、行与颜色角色。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>位置</th><th>职责</th></tr></thead>
+          <tbody>
+            <tr><td><code>design.rs</code></td><td>颜色角色 <code>Tone</code>、圆角常量、卡片头 <code>section_head</code></td></tr>
+            <tr><td><code>design/components.rs</code></td><td><code>card</code>、<code>row</code>、<code>switch_row</code>、<code>segments</code>、<code>notice</code></td></tr>
+            <tr><td><code>view/icons.rs</code></td><td>图标枚举与渲染，不直接写 SVG</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul>
+        <li>颜色只从 <code>Tone</code> 取：<code>ink</code>、<code>muted</code>、<code>line</code>、<code>surface</code>、<code>inset</code>、<code>selection</code>、<code>accent</code>；</li>
+        <li>卡片、设置行、开关行、分段控制器一律用组件，页面里不再复制 <code>rounded + border + bg</code> 的组合；</li>
+        <li>页面需要新形状时，先在 <code>components.rs</code> 加一个带语义名字的组件，再在页面使用；</li>
+        <li>间距按 4 的倍数；卡片圆角用 <code>RADIUS_LG</code>，控件与提示块用 10px。</li>
+      </ul>
+      <p>迁移顺序是「引导页 → 对话框 → 工作台 → Scoop」，每步保持现有视觉不变、编译测试通过。</p>
+
+      <h2 id="bench">性能基准</h2>
+      <p>搜索核心是纯函数，不依赖 GPUI。基准直接编译 <code>native/search/core.rs</code>，覆盖 10,000 条目录项：</p>
+      <div class="code">
+        <div class="code-head"><span class="lang">powershell</span><button class="copy" type="button">复制</button></div>
+        <pre><code>cargo bench --bench search_rank</code></pre>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>基准</th><th>均值</th><th>95% 区间</th></tr></thead>
+          <tbody>
+            <tr><td><code>rank_10k_exact</code></td><td>1.58 ms</td><td>1.52 – 1.65 ms</td></tr>
+            <tr><td><code>rank_10k_fuzzy</code></td><td>1.50 ms</td><td>1.44 – 1.58 ms</td></tr>
+            <tr><td><code>rank_10k_two_terms</code></td><td>2.22 ms</td><td>2.08 – 2.36 ms</td></tr>
+            <tr><td><code>parse_query</code></td><td>604 ns</td><td>585 – 625 ns</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:13.5px;color:var(--muted)">环境：Ryzen 7 7735H / 31.2 GB / Windows 11 26200 / rustc 1.100.1，2026-12-16 测得。</p>
+
+      <h3>关键优化</h3>
+      <ul>
+        <li>搜索字段在扫描时预计算并归一化，查询时只借用字符串，不重新生成拼音；</li>
+        <li>名称、前缀、词首、包含、拼音、别名/标签、路径、备注按固定顺序短路，命中即返回；</li>
+        <li>模糊匹配只对长度不少于 4 的词启用；编辑距离用字符迭代器，不为每个条目分配 <code>Vec&lt;char&gt;</code>——这一项把 10k 精确查询从约 9.1 ms 降到 1.6 ms；</li>
+        <li>空查询不排序，直接按调用方顺序截断；排名只分配结果向量，不复制条目字符串。</li>
+      </ul>
+      <p>结论：10k 条目单次排名 1.5–2.2 ms，低于 10 ms 目标，留有 4 倍以上余量，不需要引入额外的模糊匹配依赖。</p>
+
+      <h2 id="release">发布流程</h2>
+      <p>发布由打标签触发，不在本地手工上传文件。</p>
+      <ol class="steps">
+        <li>
+          <strong>确认 main 全绿</strong>
+          <p><code>cargo fmt --all -- --check</code>、<code>cargo clippy --all-targets --locked</code>、<code>cargo test --locked</code>。</p>
+        </li>
+        <li>
+          <strong>改版本号并写 CHANGELOG</strong>
+          <p>版本号写在 <code>Cargo.toml</code> 的 <code>package.version</code>，同时用于窗口标题、设置页与更新检查。</p>
+        </li>
+        <li>
+          <strong>打标签并推送</strong>
+          <p><code>git tag v0.3.0</code> → <code>git push origin v0.3.0</code>。流水线依次执行：测试 → release 构建 → Inno Setup 打包 → 校验和 → GitHub Release。</p>
+        </li>
+      </ol>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Release 资产</th><th>用途</th></tr></thead>
+          <tbody>
+            <tr><td><code>superbay.exe</code></td><td>单文件程序，自动更新直接下载它</td></tr>
+            <tr><td><code>SuperBay-&lt;版本&gt;-setup.exe</code></td><td>安装包，首次安装用</td></tr>
+            <tr><td><code>SHA256SUMS.txt</code></td><td>校验和，每行 <code>hash 文件名</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><code>SHA256SUMS.txt</code> 必须包含 <code>superbay.exe</code> 的哈希，否则客户端会拒绝这次更新并提示原因。更新成功后旧文件保留为 <code>.old</code>，下次启动可覆盖清理。</p>
+
+      <h2 id="deps">第三方组件</h2>
+      <p>SuperBay 以 MIT 许可发布，新增依赖前先确认许可证与 MIT 兼容。完整版本以 <code>Cargo.lock</code> 为准。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>组件</th><th>用途</th><th>许可</th></tr></thead>
+          <tbody>
+            <tr><td>GPUI</td><td>界面渲染与事件</td><td>Apache-2.0</td></tr>
+            <tr><td>gpui-component</td><td>基础控件</td><td>Apache-2.0</td></tr>
+            <tr><td>rusqlite（bundled）</td><td>SQLite 访问</td><td>MIT</td></tr>
+            <tr><td>ureq / sha2</td><td>更新检查、下载与校验</td><td>MIT OR Apache-2.0</td></tr>
+            <tr><td>serde / serde_json</td><td>配置与发布信息解析</td><td>MIT OR Apache-2.0</td></tr>
+            <tr><td>notify</td><td>文件变化监听</td><td>CC0-1.0</td></tr>
+            <tr><td>pinyin</td><td>拼音搜索</td><td>MIT</td></tr>
+            <tr><td>windows / windows-registry</td><td>Win32 与注册表调用</td><td>MIT OR Apache-2.0</td></tr>
+            <tr><td>criterion</td><td>搜索排序基准（仅开发）</td><td>Apache-2.0 OR MIT</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>升级 GPUI 相关依赖时保持 <code>=</code> 精确版本，避免上游破坏性改动直接影响界面。升级第三方依赖：<code>cargo update</code> 后跑一遍 <code>cargo test --locked</code>。</p>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

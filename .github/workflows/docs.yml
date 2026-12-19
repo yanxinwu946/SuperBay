@@ -1,0 +1,60 @@
+name: Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "superbay/**"
+      - ".github/workflows/docs.yml"
+      - ".github/scripts/check-docs.mjs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: docs-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 校验并打包
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验文档站
+        run: node .github/scripts/check-docs.mjs
+
+      - name: 关闭 Jekyll 处理
+        run: touch superbay/.nojekyll
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: superbay
+
+  deploy:
+    name: 部署
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: 线上自检
+        shell: bash
+        run: |
+          url="${{ steps.deployment.outputs.page_url }}"
+          for p in "" start.html assets/style.css assets/site.js assets/img/logo.png; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --retry 8 --retry-delay 3 --retry-all-errors "$url$p")
+            echo "$code  $url$p"
+            [ "$code" = "200" ] || exit 1
+          done

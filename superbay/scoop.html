@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scoop 与环境 · SuperBay 文档</title>
+<meta name="description" content="SuperBay 的环境管理：按运行时类型分组、批量安装更新冻结切换、软件源搜索与本地清单索引。">
+<meta name="theme-color" content="#7b5cff">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="scoop">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+      <nav class="crumbs"><a href="index.html">文档</a><span class="sep">/</span><span>使用</span><span class="sep">/</span><span>Scoop 与环境</span></nav>
+      <h1>Scoop 与环境</h1>
+      <p class="lead">工具绑定的 Python、Node.js、Java 版本，往往比工具本身更难管。SuperBay 在 Scoop 之上加了一层按类型分组的视图，不另起一套包管理。</p>
+      <div class="page-meta">
+        <span class="tag brand">复用 Scoop</span>
+        <span class="tag">本地清单索引</span>
+        <a class="tag src" href="https://github.com/yanxinwu946/SuperBay/blob/main/docs/toolbox-features.md" target="_blank" rel="noopener">源文档 ↗</a>
+      </div>
+
+      <h2 id="hub">环境管理</h2>
+      <p>顶栏的「环境管理」提供一层按类型分组的视图。版本读取、安装、更新、冻结、切换和清理<strong>仍然全部走 Scoop</strong>，不复制它的状态。</p>
+      <p>首页汇总四件事，并给出下一步动作：</p>
+      <div class="grid">
+        <div class="feature">
+          <div class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16v13H4z"/><path d="M4 7l2-3h12l2 3M9 12h6"/></svg></div>
+          <h3>已安装软件包</h3>
+          <p>当前 Scoop 里装了哪些包，一共多少个。</p>
+        </div>
+        <div class="feature">
+          <div class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5M5 20h14"/></svg></div>
+          <h3>版本条目</h3>
+          <p>可切换的历史版本数量，以及已冻结的包数。</p>
+        </div>
+        <div class="feature">
+          <div class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7v10l8 4 8-4V7l-8-4Z"/><path d="M4 7l8 4 8-4M12 11v10"/></svg></div>
+          <h3>已绑定的运行时</h3>
+          <p>有多少工具条目绑定到了具体版本。</p>
+        </div>
+        <div class="feature">
+          <div class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 4v4h-4"/></svg></div>
+          <h3>检查更新 / 同步源</h3>
+          <p>直接检查更新、同步软件源，或跳转到完整 Scoop 管理。</p>
+        </div>
+      </div>
+
+      <h2 id="groups">类型分组</h2>
+      <p>分组依据是清单声明的启动程序、包内实际安装的启动器，以及已登记的发行版标识——<strong>不按包名字符串猜测</strong>，避免把 <code>python-tools</code> 之类的名字误判成运行时。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>归入分组</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td>Python</td><td><code>python</code>、<code>python310</code> 等发行版</td></tr>
+            <tr><td>Node.js</td><td><code>nodejs</code>、<code>nodejs-lts</code></td></tr>
+            <tr><td>Java</td><td>OpenJDK、Temurin 等发行版</td></tr>
+            <tr><td>Go / PHP / Rust</td><td>语言运行时</td></tr>
+            <tr><td>Nginx / MySQL / MariaDB / PostgreSQL / Redis</td><td>服务类</td></tr>
+            <tr><td>其他工具</td><td>识别不到的归入这里，不硬凑分类</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>侧栏显示每组的当前版本数量，一眼能看出「这台机器上装了几个 Python」。</p>
+
+      <h2 id="group-actions">分组内操作</h2>
+      <ul>
+        <li><strong>当前 / 所有版本</strong>切换，按名称筛选；</li>
+        <li>单行可<strong>更新、冻结 / 解冻、切换到历史版本、打开安装目录或卸载</strong>；</li>
+        <li>底部保留操作记录与命令日志，出问题能回看是哪一条命令失败。</li>
+      </ul>
+      <div class="callout">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.6"/></svg></span>
+        <p>冻结（hold）会让包在批量更新时被跳过；需要长期固定某个 Python 版本给工具用时，先冻结，再到条目的「运行环境」里绑定。</p>
+      </div>
+
+      <h2 id="search-bucket">软件搜索</h2>
+      <p>顶栏「搜索软件源」或侧栏「搜索软件」进入。首次打开时后台读取本地软件源清单建立索引，此后每次按键都在内存里完成匹配：<strong>不启子进程、不依赖网络</strong>。</p>
+      <ul>
+        <li>名称的精确、前缀、词首和子串命中优先于说明与来源；多个关键词需全部命中；</li>
+        <li>同名包官方 <code>main</code> 源排在前面；</li>
+        <li><kbd>↑</kbd> <kbd>↓</kbd> 移动光标、<kbd>Enter</kbd> 直接安装光标项、<kbd>Esc</kbd> 返回；也可以勾选多项后「安装所选」；</li>
+        <li>已安装的包带标记，不会重复进入安装队列；</li>
+        <li>「重建索引」手动刷新；同步软件源后旧索引自动失效，下次打开搜索页会重建。</li>
+      </ul>
+
+      <h2 id="batch">批量操作</h2>
+      <p>勾选软件后可以批量更新、冻结、解冻、切换版本、清理历史版本和卸载；软件搜索页的勾选可以批量安装，更新检查的结果支持「更新所选项」。</p>
+      <ul>
+        <li>清理历史版本会<strong>保留当前版本</strong>；</li>
+        <li>卸载会<strong>保留持久化数据</strong>，配置和缓存不会一起消失；</li>
+        <li>所有操作都有输出日志，执行完成后即可关闭面板，不必盯着进度。</li>
+      </ul>
+
+      <h2 id="buckets">软件源与设置</h2>
+      <p>可以添加、删除和切换软件源，调整 Scoop 自身的设置。首次使用「Scoop 管理」时可以<strong>连接已有安装</strong>，或直接安装 <code>xrgzs/scoop</code>；也可以在设置里指定 Scoop 安装目录。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>视角</th><th>看到什么</th></tr></thead>
+          <tbody>
+            <tr><td>全部软件</td><td>当前软件源里能装的包</td></tr>
+            <tr><td>所有版本</td><td>包含历史版本的完整列表</td></tr>
+            <tr><td>已安装</td><td>本机已装的包，可按 Python、Node.js、Java 筛选</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Scoop 操作沿用你本机已有的配置访问软件源，与 SuperBay 自身的更新互不相干；后者只请求 <code>api.github.com</code>。</p>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

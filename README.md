@@ -9,7 +9,7 @@
 一个安静、快速的 Windows 本地工具启动器。
 工具留在原地，SuperBay 负责让你随时找到它们、一键启动。
 
-[项目官网](https://yanxinwu946.github.io/superbay/) · [使用说明](docs/user-guide.md) · [目录规划指南](docs/directory-planning.md)
+[项目官网](https://yanxinwu946.github.io/SuperBay/) · [使用说明](docs/user-guide.md) · [目录规划指南](docs/directory-planning.md)
 
 </div>
 

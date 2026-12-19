@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>快捷键与托盘 · SuperBay 文档</title>
+<meta name="description" content="SuperBay 全部快捷键、Alt+S 唤回、唤起快捷键录制、关闭行为、开机自启与启动时隐藏。">
+<meta name="theme-color" content="#7b5cff">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="keys">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+      <nav class="crumbs"><a href="index.html">文档</a><span class="sep">/</span><span>使用</span><span class="sep">/</span><span>快捷键与托盘</span></nav>
+      <h1>快捷键与托盘</h1>
+      <p class="lead">一个启动器好不好用，一半取决于手要不要离开键盘。SuperBay 的目标是：唤出、输入、回车，三步之内完成。</p>
+      <div class="page-meta">
+        <span class="tag brand">全部可键盘完成</span>
+        <span class="tag">托盘常驻</span>
+        <a class="tag src" href="https://github.com/yanxinwu946/SuperBay/blob/main/docs/user-guide.md" target="_blank" rel="noopener">源文档 ↗</a>
+      </div>
+
+      <h2 id="shortcuts">全局快捷键</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>快捷键</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Alt</kbd> <kbd>S</kbd></td><td>从托盘召回 SuperBay（可在设置中更改）</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>K</kbd></td><td>聚焦搜索</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>,</kbd></td><td>打开设置</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>B</kbd></td><td>切换详情面板</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>F</kbd></td><td>清除关键词与筛选</td></tr>
+            <tr><td><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></td><td>移动选择 / 展开收起</td></tr>
+            <tr><td><kbd>Enter</kbd></td><td>打开（按默认动作顺序执行）</td></tr>
+            <tr><td><kbd>Shift</kbd> <kbd>Enter</kbd></td><td>带参数启动</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>Enter</kbd></td><td>以管理员权限启动</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>D</kbd></td><td>固定或取消固定</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>A</kbd></td><td>全选当前结果</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>C</kbd></td><td>复制选中项路径</td></tr>
+            <tr><td><kbd>Space</kbd></td><td>打开信息卡</td></tr>
+            <tr><td><kbd>F2</kbd></td><td>从列表直接编辑笔记</td></tr>
+            <tr><td><kbd>Ctrl</kbd> <kbd>S</kbd></td><td>立即保存笔记</td></tr>
+            <tr><td><kbd>F5</kbd></td><td>重新扫描工作区</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>关闭弹窗、关闭信息卡或退出搜索</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>信息卡打开时焦点留在卡片内，<kbd>Esc</kbd> 关闭后回到列表；设置以独立弹窗显示，主工作台保持可见，按 <kbd>Esc</kbd> 或「返回工作台」只关弹窗，不会退出 SuperBay。</p>
+
+      <h2 id="tray">托盘常驻</h2>
+      <p>关闭主窗口时，SuperBay 会询问<strong>收起到托盘继续运行</strong>，还是<strong>退出程序</strong>。勾选「记住我的选择」后不再询问，也可以在「设置 → 托盘 → 关闭与退出」固定为「每次询问」「收起到托盘」或「退出程序」。</p>
+      <ul>
+        <li>点击托盘图标或按 <kbd>Alt</kbd> <kbd>S</kbd> 召回主窗口；</li>
+        <li>右键托盘图标可以打开设置或退出；</li>
+        <li>系统未能创建托盘图标时，托盘相关选项会显示为不可用——重启 SuperBay 或检查系统托盘设置后再试。</li>
+      </ul>
+      <div class="callout">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.6"/></svg></span>
+        <p>单实例运行：重复启动只会唤回已有窗口，不会开出第二个 SuperBay，也不会抢热键。</p>
+      </div>
+
+      <h2 id="hotkey">唤起快捷键</h2>
+      <p>点击当前的快捷键，然后<strong>直接按下新组合键</strong>即可录制，支持 <kbd>Ctrl</kbd>、<kbd>Alt</kbd> 或 <kbd>Win</kbd> 组合，<kbd>Esc</kbd> 取消。</p>
+      <ul>
+        <li>可以恢复默认或停用；</li>
+        <li>若组合键已被其他程序占用，SuperBay 会提示重新设置；</li>
+        <li>全局快捷键只在运行期间注册，退出时注销。</li>
+      </ul>
+
+      <h2 id="autostart">开机自启与启动隐藏</h2>
+      <div class="grid cols-2">
+        <div class="card">
+          <h3 style="margin-top:0">开机自动启动</h3>
+          <p style="margin-bottom:0">登录 Windows 后自动在托盘中启动。它只写当前用户的 <code>HKCU\...\Run\SuperBay</code>，关闭开关即移除。</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">启动时隐藏到托盘</h3>
+          <p style="margin-bottom:0">启动后直接留在托盘，不占用桌面；之后按热键唤出。</p>
+        </div>
+      </div>
+      <p>两项都在「设置 → 托盘」里，与关闭行为放在一起，方便一次配好使用习惯。</p>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据与安全 · SuperBay 文档</title>
+<meta name="description" content="SuperBay 的数据位置、数据库结构版本、系统写入清单、备份恢复步骤、网络与卸载行为。">
+<meta name="theme-color" content="#7b5cff">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="data">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+      <nav class="crumbs"><a href="index.html">文档</a><span class="sep">/</span><span>参考</span><span class="sep">/</span><span>数据与安全</span></nav>
+      <h1>数据与安全</h1>
+      <p class="lead">SuperBay 的所有状态都在本机，不上传、不联网同步。这份文档说明数据放在哪、会写系统哪些位置、版本变化时怎么处理。</p>
+      <div class="page-meta">
+        <span class="tag brand">全程本地</span>
+        <span class="tag">不写 HKLM</span>
+        <a class="tag src" href="https://github.com/yanxinwu946/SuperBay/blob/main/docs/data-safety.md" target="_blank" rel="noopener">源文档 ↗</a>
+      </div>
+
+      <h2 id="locations">数据位置</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>内容</th><th>位置</th></tr></thead>
+          <tbody>
+            <tr><td>设置与数据库</td><td><code>%LOCALAPPDATA%\SuperBay\config\config.yaml</code><br><code>config\data.db</code></td></tr>
+            <tr><td>更新缓存</td><td><code>%LOCALAPPDATA%\SuperBay\updates\</code></td></tr>
+            <tr><td>诊断日志</td><td><code>%LOCALAPPDATA%\SuperBay\logs\superbay.log</code></td></tr>
+            <tr><td>工具、笔记</td><td>用户自己的工作区目录，SuperBay 只读不改</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>数据库使用 WAL 模式，运行时同目录还会出现 <code>data.db-wal</code>、<code>data.db-shm</code>，退出后自动合并。备份时请先退出程序，否则可能拿到未合并的快照。</p>
+
+      <h2 id="schema">数据库结构</h2>
+      <p>当前 <code>SCHEMA_VERSION = 2</code>，只维护这一版结构：</p>
+      <ul>
+        <li><code>meta</code>、<code>stats</code>：工具元数据与启动统计；</li>
+        <li><code>scoop_manifest</code>、<code>scoop_size</code>、<code>scoop_bucket</code>：Scoop 清单与体积缓存；</li>
+        <li><code>cache</code>：目录索引等可丢弃缓存。</li>
+      </ul>
+      <div class="callout danger">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.8 20h18.4L12 4Z"/><path d="M12 10v4M12 17.2v.4"/></svg></span>
+        <p><span class="t">版本不一致时整库重建，不做旧数据迁移</span>重建会清空固定、标签、别名、启动方式和启动次数，只保留表结构。升级前如需保留记录，请先退出程序并手动复制 <code>config\data.db</code>。</p>
+      </div>
+
+      <h2 id="backup">备份与恢复</h2>
+      <h3>备份</h3>
+      <ol>
+        <li>完全退出 SuperBay，包括托盘图标；</li>
+        <li>复制 <code>%LOCALAPPDATA%\SuperBay\config\</code> 下的 <code>config.yaml</code> 与 <code>data.db</code>；</li>
+        <li>放到你信任的位置，命名带上日期，例如 <code>superbay-2026-12-19.db</code>。</li>
+      </ol>
+
+      <h3>手动恢复</h3>
+      <ol>
+        <li>完全退出 SuperBay（托盘图标也要退出）；</li>
+        <li>把 <code>config\data.db</code> 改名为 <code>data.db.broken</code>，保留现场；</li>
+        <li>把升级前手动复制的 <code>data.db</code> 放回 <code>config\</code>；</li>
+        <li>重新启动。版本不一致时仍会重建，因此备份文件必须来自同一结构版本。</li>
+      </ol>
+      <p><code>config.yaml</code> 独立于数据库：主题、快捷键等设置丢失时，删掉它即可回到默认值。</p>
+
+      <div class="code">
+        <div class="code-head"><span class="lang">powershell</span><button class="copy" type="button">复制</button></div>
+        <pre><code><span class="c"># 退出程序后，备份到桌面</span>
+$src = <span class="p">"$env:LOCALAPPDATA\SuperBay\config"</span>
+$dst = <span class="p">"$env:USERPROFILE\Desktop\superbay-backup"</span>
+New-Item -ItemType Directory -Force $dst | Out-Null
+Copy-Item <span class="p">"$src\config.yaml"</span>, <span class="p">"$src\data.db"</span> -Destination $dst -Force
+Get-ChildItem $dst | Select-Object Name, Length, LastWriteTime</code></pre>
+      </div>
+
+      <h2 id="writes">系统写入</h2>
+      <p>默认按用户安装（<code>PrivilegesRequired=lowest</code>），不需要管理员权限。安装包只写以下位置，卸载时一并删除：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>位置</th><th>内容</th></tr></thead>
+          <tbody>
+            <tr><td><code>%LOCALAPPDATA%\Programs\SuperBay\</code></td><td><code>superbay.exe</code> 与更新残留</td></tr>
+            <tr><td><code>%APPDATA%\Microsoft\Windows\Start Menu\Programs\SuperBay\</code></td><td>开始菜单快捷方式</td></tr>
+            <tr><td>桌面 <code>SuperBay.lnk</code></td><td>仅在勾选「创建桌面快捷方式」时</td></tr>
+            <tr><td><code>HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\...</code></td><td>卸载信息</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>不写 <code>HKLM</code>，不注册服务，不装驱动，不改系统 <code>PATH</code>。运行期间还会写入：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>位置</th><th>何时</th></tr></thead>
+          <tbody>
+            <tr><td><code>%LOCALAPPDATA%\SuperBay\</code></td><td>首次启动，保存配置、数据库与更新缓存</td></tr>
+            <tr><td><code>HKCU\...\Run\SuperBay</code></td><td>仅在设置里开启「开机自动启动」</td></tr>
+            <tr><td>全局快捷键</td><td>运行期间注册，退出时注销</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>工作区默认只读。唯一例外是笔记功能：只在用户明确打开的工具目录里写 <code>NOTE.md</code>。</p>
+
+      <h2 id="network">网络与更新</h2>
+      <ul>
+        <li>默认不联网。开启自动检查更新后，启动十分钟请求一次 <code>api.github.com</code>；</li>
+        <li>只有用户点「下载并安装」才下载 <code>superbay.exe</code>，并在校验 SHA-256 后替换；</li>
+        <li>更新由一段隐藏的 PowerShell 完成：等待旧进程退出、覆盖 exe、失败时回滚；不注册计划任务，不留常驻脚本；</li>
+        <li>Scoop 操作沿用本机 Scoop 配置访问软件源，与 SuperBay 自身更新无关。</li>
+      </ul>
+
+      <h3>进程行为</h3>
+      <ul>
+        <li><strong>单实例</strong>：重复启动只会唤回已有窗口；</li>
+        <li><strong>托盘常驻</strong>：关闭行为可在设置里选「退出」或「收起到托盘」。</li>
+      </ul>
+
+      <h2 id="uninstall">卸载</h2>
+      <p>安装包卸载时询问「是否同时删除本地数据」，默认<strong>保留</strong>。删除范围仅 <code>%LOCALAPPDATA%\SuperBay</code>，不触碰工作区里的工具和笔记。</p>
+
+      <h3>缓存可以随时丢</h3>
+      <p><code>cache</code> 表里的内容都可随时丢弃：删表、清空或换机器只会让下一次扫描变慢，不会丢用户数据。写入方需保证值自带版本或校验信息，读到不合法内容时按未命中处理。</p>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

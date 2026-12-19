@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SuperBay · 让散落的工具，成为顺手的工作台</title>
+<meta name="description" content="SuperBay 是一个安静、快速的 Windows 本地工具启动器：扫描工具目录、统一搜索、一键启动，工具留在原地，数据全部在本机。">
+<meta name="theme-color" content="#7b5cff">
+<meta property="og:title" content="SuperBay · Windows 本地工具启动器">
+<meta property="og:description" content="让散落的工具，成为顺手的工作台。">
+<meta property="og:image" content="assets/img/logo.png">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="apple-touch-icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="index">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+
+      <!-- ===== Hero ===== -->
+      <section class="hero">
+        <div class="hero-art">
+          <div class="halo"></div>
+          <img src="assets/img/logo.png" alt="SuperBay 图标：紫色港湾里的小猫">
+        </div>
+        <span class="hero-badge"><span class="v">v0.3.0</span> Windows 10 / 11 · 全程本地运行</span>
+        <h1 class="hero-title">让散落的工具<br><span class="grad">成为顺手的工作台</span></h1>
+        <p class="hero-sub">
+          SuperBay 是一个安静、快速的 Windows 本地工具启动器。指向存放工具的目录，
+          它把程序、脚本和工程项目扫描成一份可搜索的清单——之后找到、启动、记录，
+          都在一个窗口里完成。工具一个都不用搬。
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/yanxinwu946/SuperBay/releases" target="_blank" rel="noopener">
+            下载安装包
+          </a>
+          <a class="btn btn-ghost" href="start.html">三步上手 →</a>
+        </div>
+        <div class="stats">
+          <div><b>14 MB</b><span>单文件便携版</span></div>
+          <div><b>1.5 ms</b><span>万条目录搜索</span></div>
+          <div><b>0 上传</b><span>不联网、不收集</span></div>
+          <div><b>0 权限</b><span>按用户安装</span></div>
+        </div>
+      </section>
+
+      <!-- ===== 为什么 ===== -->
+      <h2 id="why">为什么需要它</h2>
+      <p>
+        工具一多，找它们比用它们还费时间。桌面上的快捷方式越铺越乱，
+        开始菜单里的名字各不相同，上周写的脚本今天已经想不起来放在哪一层目录。
+        SuperBay 把这件事收拢成三个动作：<strong>扫描、搜索、启动</strong>。
+      </p>
+      <div class="split">
+        <div class="pain"><b>桌面堆满快捷方式</b>图标越铺越多，真正要点的那个反而认不出来。</div>
+        <div class="pain"><b>开始菜单翻不到</b>装过的工具沉在文件夹深处，名字还各不相同。</div>
+        <div class="pain"><b>脚本放哪想不起来</b>上周写的转换脚本，今天只能重写一遍。</div>
+      </div>
+      <div class="split">
+        <div class="pain fix"><b>一次扫描</b>指定工作区，程序、脚本与工程标记自动出现，新增或移动目录后自动更新。</div>
+        <div class="pain fix"><b>一个搜索框</b>名称、拼音、首字母、别名、标签和笔记内容一起匹配。</div>
+        <div class="pain fix"><b>一键启动</b>启动方式存成一行，参数在卡片上填，回车就跑。</div>
+      </div>
+
+      <!-- ===== 核心能力 ===== -->
+      <h2 id="features">核心能力</h2>
+      <div class="grid">
+        <div class="feature">
+          <div class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h5l2 2.5h8A1.5 1.5 0 0 1 21 10v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18Z"/></svg></div>
+          <h3>自动扫描</h3>
+          <p>识别 <code>.exe</code>、<code>.bat</code>、<code>.ps1</code>、<code>.py</code>、<code>.jar</code> 与 <code>Cargo.toml</code>、<code>package.json</code> 等工程标记；跳过 <code>node_modules</code>、<code>venv</code> 与点目录。</p>
+        </div>
+        <div class="feature">
+          <div class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg></div>
+          <h3>统一搜索</h3>
+          <p>一套评分从 1000 到 100：完全相等、前缀、词首、包含、拼音、别名标签、路径、备注，空格分词后全部命中才算数。</p>
+        </div>
+        <div class="feature">
+          <div class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3 4 14h6l-1 7 9-11h-6l1-7Z"/></svg></div>
+          <h3>一张启动卡片</h3>
+          <p>自动入口、候选切换、保存过的启动方式都在同一张卡片里；参数占位符是可视化卡片，不用记写法。</p>
+        </div>
+        <div class="feature">
+          <div class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h11l3 3v13H5z"/><path d="M8 10h8M8 14h5"/></svg></div>
+          <h3>笔记随目录</h3>
+          <p>笔记写进工具目录的 <code>NOTE.md</code>，停止输入即保存。文件夹改名或移动，笔记跟着走。</p>
+        </div>
+        <div class="feature">
+          <div class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7v10l8 4 8-4V7l-8-4Z"/><path d="M4 7l8 4 8-4M12 11v10"/></svg></div>
+          <h3>环境管理</h3>
+          <p>在 Scoop 之上按运行时类型分组：Python、Node.js、Java、数据库……批量更新、冻结、切换版本一处完成。</p>
+        </div>
+        <div class="feature">
+          <div class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="18" cy="7" r="1.6" fill="currentColor" stroke="none"/></svg></div>
+          <h3>托盘常驻</h3>
+          <p>收起到托盘，<kbd>Alt</kbd> <kbd>S</kbd> 随时唤回，快捷键可改；支持开机自启与启动时隐藏。</p>
+        </div>
+      </div>
+
+      <!-- ===== 界面结构 ===== -->
+      <h2 id="interface">界面结构</h2>
+      <p>
+        主窗口只有四个区域：顶栏的搜索框、左侧的分类栏、中间的结果列表、右侧的详情面板。
+        选中条目后，详情里只有一张「启动方式」卡片和一块笔记区——没有需要理解的新概念。
+      </p>
+      <div class="mock-wrap">
+        <div class="app-mock" aria-label="主窗口结构示意">
+          <div class="winbar">
+            <img src="assets/img/logo.png" alt="">
+            <span class="t">SuperBay</span>
+            <span class="win-ctl">– □ ×</span>
+          </div>
+          <div class="shellbar">
+            <div class="searchbox">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+              <span>名称、拼音、标签、备注</span>
+              <span class="caret"></span>
+              <kbd>Ctrl K</kbd>
+            </div>
+            <kbd>F5</kbd>
+          </div>
+          <div class="body">
+            <div class="col side">
+              <div class="side-label">工作区</div>
+              <div class="cat on"><span class="letter">A</span>全部工具</div>
+              <div class="cat"><span class="letter">A</span>图像处理</div>
+              <div class="cat"><span class="letter">B</span>视频处理</div>
+              <div class="cat"><span class="letter">C</span>开发</div>
+              <div class="cat"><span class="letter">C</span>网络</div>
+              <div class="side-label" style="margin-top:8px">快捷</div>
+              <div class="cat">固定</div>
+              <div class="cat">最近使用</div>
+            </div>
+            <div class="col list">
+              <div class="row on">
+                <span class="tile">I</span>
+                <div><div class="nm">ImageTool</div><div class="mt">A-01-图像处理 / ImageTool.exe</div></div>
+                <span class="pin">★</span>
+              </div>
+              <div class="row">
+                <span class="tile t2">截</span>
+                <div><div class="nm">截图工具</div><div class="mt">A-01-图像处理 / Snip.exe</div></div>
+              </div>
+              <div class="row">
+                <span class="tile t3">V</span>
+                <div><div class="nm">VideoTool</div><div class="mt">B-02-视频处理 / VideoTool.exe</div></div>
+              </div>
+              <div class="row">
+                <span class="tile t4">C</span>
+                <div><div class="nm">code-server</div><div class="mt">C-01-开发 / code-server</div></div>
+              </div>
+              <div class="row">
+                <span class="tile t5">端</span>
+                <div><div class="nm">端口扫描</div><div class="mt">C-02-网络 / PortScan.py</div></div>
+              </div>
+            </div>
+            <div class="col detail">
+              <div class="detail-t">ImageTool</div>
+              <div class="detail-p">D:\Tools\A-01-图像处理\ImageTool\ImageTool.exe</div>
+              <div class="cardmini">
+                <div class="h">启动方式</div>
+                <div class="lrow"><span class="tile" style="width:14px;height:14px;font-size:7px">I</span>默认入口<span class="arw">→</span></div>
+                <div class="lrow"><span class="tile t2" style="width:14px;height:14px;font-size:7px">批</span>批量转换<span class="arw">→</span></div>
+                <div class="lrow"><span class="tile t3" style="width:14px;height:14px;font-size:7px">预</span>预览模式<span class="arw">→</span></div>
+              </div>
+              <div class="cardmini">
+                <div class="h">笔记</div>
+                <div style="font-size:10px;color:var(--muted)">批量裁剪与格式转换，输出到 out\ 目录…</div>
+              </div>
+              <div class="kbdrow"><kbd>Enter</kbd><kbd>Space</kbd><kbd>Ctrl D</kbd></div>
+            </div>
+          </div>
+        </div>
+        <p class="mock-cap">主窗口结构示意（非应用截图）：搜索、分类、结果、详情四块区域。</p>
+      </div>
+
+      <!-- ===== 三步 ===== -->
+      <h2 id="quickstart">三步上手</h2>
+      <ol class="steps">
+        <li>
+          <strong>启动 SuperBay</strong>
+          <p>首次使用会出现引导页，说明工作区、分类与工具的推荐结构；关掉后仍可从「设置 → 工作区 → 目录规范」重新打开。</p>
+        </li>
+        <li>
+          <strong>选择工作区</strong>
+          <p>指向存放分类的那一层目录，例如 <code>D:\Tools</code>。已有目录直接使用，不需要移动任何文件。</p>
+        </li>
+        <li>
+          <strong>搜索并启动</strong>
+          <p><kbd>Ctrl</kbd> <kbd>K</kbd> 聚焦搜索框，输入几个字符，方向键选中，<kbd>Enter</kbd> 启动。</p>
+        </li>
+      </ol>
+      <div class="code">
+        <div class="code-head"><span class="lang">目录结构</span><button class="copy" type="button">复制</button></div>
+        <pre><code>D:\Tools\                    <span class="c"># 工作区：存放分类的那一层</span>
+├── A-01-图像处理\            <span class="c"># 分类</span>
+│   └── ImageTool\           <span class="c"># 工具：保留一个完整文件夹</span>
+│       └── ImageTool.exe
+└── B-02-视频处理\
+    └── VideoTool\
+        └── VideoTool.exe</code></pre>
+      </div>
+      <div class="callout">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.6" stroke-linecap="round"/></svg></span>
+        <p>工作区不要直接选到某个工具内部，否则只能扫描到一个工具。逐层规划的建议见 <a href="workspace.html">工作区与目录</a>。</p>
+      </div>
+
+      <!-- ===== 搜索演示 ===== -->
+      <h2 id="demo">搜索是这样工作的</h2>
+      <p>
+        输入几个字符，评分立刻决定顺序：名称完全相等最高，其次是前缀、词首与拼音首字母，
+        再到别名标签、路径和备注。下面的示例语料跑的是文档里同一套规则，可以直接试。
+      </p>
+      <div class="demo">
+        <div class="demo-bar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+          <input id="demoInput" type="search" placeholder="试试 jt、视频、port、数据库、csc…" autocomplete="off" spellcheck="false" aria-label="搜索演示">
+        </div>
+        <div class="demo-list" id="demoList"></div>
+        <div class="demo-foot" id="demoFoot"></div>
+      </div>
+      <p style="font-size:13px;color:var(--faint)">
+        真实应用还支持拼音全拼、长词容错与备注命中，完整规则见 <a href="search.html#scoring">搜索与浏览 · 评分规则</a>。
+      </p>
+
+      <!-- ===== 数据 ===== -->
+      <h2 id="privacy">数据在你手里</h2>
+      <div class="grid cols-2">
+        <div class="card">
+          <h3 style="margin-top:0">工具与笔记不搬家</h3>
+          <p style="margin-bottom:0">SuperBay 只读取工作区，唯一的写入是笔记：只在用户明确打开的工具目录里写 <code>NOTE.md</code>。</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">设置只在本机</h3>
+          <p style="margin-bottom:0">主题、工作区、启动记录保存在 <code>%LOCALAPPDATA%\SuperBay</code>，不上传、不联网同步。</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">不写系统深处</h3>
+          <p style="margin-bottom:0">不写 <code>HKLM</code>、不注册服务、不改系统 <code>PATH</code>；开机自启也只写当前用户的 Run 项。</p>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">换电脑有据可循</h3>
+          <p style="margin-bottom:0">退出程序后复制 <code>config.yaml</code> 与 <code>data.db</code>，工具目录单独迁移即可；细节见 <a href="data.html">数据与安全</a>。</p>
+        </div>
+      </div>
+
+      <!-- ===== 文档地图 ===== -->
+      <h2 id="docs">文档地图</h2>
+      <p>按使用路径排列：先跑起来，再把目录理顺，最后按需查阅参考与开发约定。</p>
+      <div class="doc-grid">
+        <a class="doc-card" href="start.html"><span class="k">开始</span><span class="n">安装与上手</span><span class="d">三种安装方式、首次引导、界面速览与迁移。</span></a>
+        <a class="doc-card" href="workspace.html"><span class="k">使用</span><span class="n">工作区与目录</span><span class="d">三层结构、命名规范、扫描规则与示例。</span></a>
+        <a class="doc-card" href="search.html"><span class="k">使用</span><span class="n">搜索与浏览</span><span class="d">匹配字段、评分排序、视图、信息卡。</span></a>
+        <a class="doc-card" href="launch.html"><span class="k">使用</span><span class="n">启动与终端</span><span class="d">启动卡片、参数、外部终端、运行环境。</span></a>
+        <a class="doc-card" href="keys.html"><span class="k">使用</span><span class="n">快捷键与托盘</span><span class="d">全部快捷键、热键录制、托盘与自启。</span></a>
+        <a class="doc-card" href="scoop.html"><span class="k">使用</span><span class="n">Scoop 与环境</span><span class="d">按类型分组的环境面板与批量操作。</span></a>
+        <a class="doc-card" href="data.html"><span class="k">参考</span><span class="n">数据与安全</span><span class="d">数据位置、结构版本、系统写入、恢复。</span></a>
+        <a class="doc-card" href="build.html"><span class="k">开发</span><span class="n">构建与架构</span><span class="d">源码构建、模块分层、发布流程与依赖。</span></a>
+      </div>
+
+      <div class="cta-band">
+        <h2>现在就可以试</h2>
+        <p>下载单文件便携版，指向你的工具目录，十秒之内就能搜到第一个工具。</p>
+        <div class="hero-actions" style="margin-bottom:0">
+          <a class="btn btn-primary" href="https://github.com/yanxinwu946/SuperBay/releases" target="_blank" rel="noopener">下载 SuperBay</a>
+          <a class="btn btn-ghost" href="start.html">阅读安装说明</a>
+        </div>
+      </div>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

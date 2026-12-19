@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>启动与终端 · SuperBay 文档</title>
+<meta name="description" content="启动方式卡片、默认动作顺序、参数占位符、外部终端、条目级终端、Scoop 运行环境与后台运行。">
+<meta name="theme-color" content="#7b5cff">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="launch">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+      <nav class="crumbs"><a href="index.html">文档</a><span class="sep">/</span><span>使用</span><span class="sep">/</span><span>启动与终端</span></nav>
+      <h1>启动与终端</h1>
+      <p class="lead">工具找到之后，怎么启动往往才是麻烦的部分：脚本要用哪个解释器、命令行工具该在哪个终端里跑、多个版本怎么共存。这里把三件事讲清楚。</p>
+      <div class="page-meta">
+        <span class="tag brand">一张卡片</span>
+        <span class="tag">参数可视化</span>
+        <a class="tag src" href="https://github.com/yanxinwu946/SuperBay/blob/main/docs/toolbox-features.md" target="_blank" rel="noopener">源文档 ↗</a>
+      </div>
+
+      <h2 id="card">一张卡片</h2>
+      <p>详情面板里的「启动方式」卡片是唯一入口，不再有分散的多个按钮：</p>
+      <ul>
+        <li><strong>最上面是当前入口</strong>：自动识别的可执行文件，或你固定的启动命令。存在多个候选时，右上角「切换」选用哪一个，选择会被记住；</li>
+        <li><strong>中间是保存过的启动方式</strong>：一行一个，名称、命令摘要、右侧箭头运行，点名称编辑；</li>
+        <li><strong>底部三个动作</strong>：<code>新建</code>、<code>临时参数</code>、<code>高级</code>。</li>
+      </ul>
+      <p>路径优先相对于工具目录显示，悬停可查看完整路径；<code>高级</code> 收起了不常改的选项：运行环境与版本、命令与标签、后台运行、文本预览。</p>
+
+      <h3>五种启动方式</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>方式</th><th>操作</th><th>适用</th></tr></thead>
+          <tbody>
+            <tr><td>直接启动</td><td>选中后按 <kbd>Enter</kbd></td><td>日常最常用</td></tr>
+            <tr><td>常用启动方式</td><td>卡片里点该行右侧箭头</td><td>不同参数、不同子命令</td></tr>
+            <tr><td>临时带参数</td><td>卡片底部「临时参数」或 <kbd>Shift</kbd> <kbd>Enter</kbd></td><td>一次性的额外参数</td></tr>
+            <tr><td>管理员权限</td><td><kbd>Ctrl</kbd> <kbd>Enter</kbd></td><td>需要提权的工具</td></tr>
+            <tr><td>在终端中运行</td><td>详情或右键「在此打开终端」</td><td>要看输出、要持续交互</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="default-action">默认动作顺序</h2>
+      <p><kbd>Enter</kbd> 和「打开」按同一顺序选择默认动作：</p>
+      <ol>
+        <li>已选入口（在卡片右上角切换过的那一个）；</li>
+        <li>固定命令；</li>
+        <li>第一个保存的启动方式；</li>
+        <li>自动识别的入口；</li>
+        <li>打开文件夹。</li>
+      </ol>
+      <p>第一个启动方式带参数占位符时，会先弹出参数卡，不直接执行。</p>
+
+      <h2 id="new-launch">新建启动方式</h2>
+      <p>同一个工具常有几种用法：带不同参数、跑不同子命令、连接不同环境。把这些存成启动方式，比每次手动输入省事。</p>
+      <ul>
+        <li><strong>命令已经填好</strong>——取当前入口的完整路径；目录类条目留空，写一句命令即可；</li>
+        <li><strong>名称可以留空</strong>——按命令里的文件名自动命名，重名时自动加序号；</li>
+        <li><strong>路径带空格不用管</strong>——运行时自动加引号，除非命令里已经给占位符套了引号；</li>
+        <li><strong>两个开关决定怎么跑</strong>：在 PowerShell 中执行、以管理员身份运行；</li>
+        <li>编辑已有启动方式时，对话框左下角可以删除；工具文件、笔记和其他启动方式都不受影响。</li>
+      </ul>
+
+      <h3>参数是卡片，不是占位符语法</h3>
+      <p>命令里的每个占位符都会显示成一张卡片，卡片上直接改类型、直接删。要加新的就点右上角 <code>+ 文本</code> / <code>+ 文件</code> / <code>+ 目录</code>，不用记写法。</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>卡片类型</th><th>运行时表现</th></tr></thead>
+          <tbody>
+            <tr><td>文本</td><td>一个输入框，随便填</td></tr>
+            <tr><td>文件</td><td>文件选择器</td></tr>
+            <tr><td>目录</td><td>文件夹选择器</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>保存后运行时，会先弹出只包含这些输入的小窗口；填过的值会记住，下次直接点运行即可。</p>
+
+      <h2 id="terminal">外部终端</h2>
+      <p>打开「设置 → 启动 → 外部终端」：</p>
+      <ul>
+        <li><strong>终端程序</strong>留空时会自动适配 WezTerm、Windows Terminal 和 Alacritty；也可以浏览选择一个自定义程序；</li>
+        <li><strong>自定义参数</strong>支持 <code>{cwd}</code> 和 <code>{command}</code>，必须包含 <code>{command}</code>，否则保存时会提示；</li>
+        <li><strong>默认 Shell</strong> 决定「在此打开终端」里跑的是命令提示符还是 PowerShell；单个条目可以在「编辑启动与搜索信息」里覆盖成固定的一种，或继续跟随设置；</li>
+        <li>脚本执行方式可以在「使用 PowerShell」和「使用 Windows 控制台」之间选择；</li>
+        <li>配好后点「试开终端」验证，不必回到列表里试错。</li>
+      </ul>
+      <div class="code">
+        <div class="code-head"><span class="lang">终端参数示例</span><button class="copy" type="button">复制</button></div>
+        <pre><code><span class="c"># WezTerm</span>
+start --cwd {cwd} -- {command}
+
+<span class="c"># Windows Terminal</span>
+wt.exe -d {cwd} cmd /k {command}</code></pre>
+      </div>
+
+      <h2 id="entry-terminal">条目级终端</h2>
+      <p>右键条目选「在此打开终端」，打开的是这个条目自己的终端，而不是一个通用的命令行窗口：</p>
+      <ul>
+        <li>工作目录就是该条目所在位置；</li>
+        <li>如果它绑定了 Scoop 运行时，终端里会注入同一份 <code>PATH</code>、<code>JAVA_HOME</code> 等变量，界面上能跑的命令在这里同样能跑；</li>
+        <li>Shell 取条目自己的偏好，没设置时跟随「默认 Shell」；</li>
+        <li>没绑定运行时则保持原样，直接交给系统环境。</li>
+      </ul>
+      <div class="callout ok">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 12.5 5 5 10-11"/></svg></span>
+        <p>「界面里双击跑得通、开个终端却找不到解释器」这种割裂不会出现。</p>
+      </div>
+
+      <h2 id="runtime">运行环境</h2>
+      <p>「高级 → 运行环境与版本」用于给工具绑定 Scoop 中的具体版本，适合需要固定 Python、Node.js 或 Java 版本的工具。</p>
+      <ul>
+        <li>填写 <code>包名/版本</code> 格式，例如某个 Python 版本；留空则使用系统环境；</li>
+        <li>绑定后，启动该工具时使用对应解释器或运行时，不影响其他工具；</li>
+        <li>已安装的 Scoop 版本可以在 Scoop 管理中查看，也可以在那边直接「绑定到条目」。</li>
+      </ul>
+
+      <h2 id="background">后台运行</h2>
+      <p>适合本地服务、脚本工具这类需要长期运行、又不想留一个黑窗口的程序。在「高级 → 后台运行」中开启：</p>
+      <ul>
+        <li>无窗口启动 Python 脚本或模块，例如 <code>python -m uvicorn app:app</code>；</li>
+        <li>需要明确的 Python 入口或已配置的解释器，识别不到时会提示；</li>
+        <li>运行输出可以随时查看，排查启动失败很方便；</li>
+        <li>在 SuperBay 本次运行期间可以停止该进程，退出程序时也会一并结束。</li>
+      </ul>
+      <div class="callout warn">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.8 20h18.4L12 4Z"/><path d="M12 10v4M12 17.2v.4"/></svg></span>
+        <p>后台运行只覆盖 SuperBay 的生命周期。需要开机常驻的服务，请单独配置系统服务或计划任务。</p>
+      </div>
+
+      <h2 id="failure">启动失败</h2>
+      <p>启动失败用轻量通知显示，按原因给出前缀，并写入诊断日志（<code>%LOCALAPPDATA%\SuperBay\logs\superbay.log</code>）：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>原因</th><th>提示</th></tr></thead>
+          <tbody>
+            <tr><td>路径不存在或被移动</td><td>路径不存在或已被移动</td></tr>
+            <tr><td>权限不足或被安全软件拦截</td><td>权限不足，可能被安全软件拦截</td></tr>
+            <tr><td>参数不合法</td><td>启动参数不正确</td></tr>
+            <tr><td>其他</td><td>启动失败，附原始错误</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>启动成功后按现有设置隐藏窗口，并即时刷新最近启动顺序，不重新扫描工作区。</p>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

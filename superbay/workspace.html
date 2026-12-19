@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作区与目录 · SuperBay 文档</title>
+<meta name="description" content="SuperBay 的三层目录模型、命名规范、扫描规则、侧栏精简与常见规划错误。">
+<meta name="theme-color" content="#7b5cff">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="workspace">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+      <nav class="crumbs"><a href="index.html">文档</a><span class="sep">/</span><span>使用</span><span class="sep">/</span><span>工作区与目录</span></nav>
+      <h1>工作区与目录</h1>
+      <p class="lead">SuperBay 不要求你把工具搬到新地方，但目录怎么摆，直接决定之后找东西顺不顺手。只有三层需要记住，其余都是习惯问题。</p>
+      <div class="page-meta">
+        <span class="tag brand">核心概念</span>
+        <span class="tag">写给用户与 AI</span>
+        <a class="tag src" href="https://github.com/yanxinwu946/SuperBay/blob/main/docs/directory-planning.md" target="_blank" rel="noopener">源文档 ↗</a>
+      </div>
+
+      <h2 id="model">三层结构</h2>
+      <div class="code">
+        <div class="code-head"><span class="lang">目录结构</span><button class="copy" type="button">复制</button></div>
+        <pre><code>D:\Tools\                     <span class="c"># 工作区：存放分类的那一层</span>
+├── A-01-图像处理\            <span class="c"># 分类：一级目录，可再嵌套子分类</span>
+│   ├── ImageTool\            <span class="c"># 工具：一个完整文件夹</span>
+│   │   └── ImageTool.exe
+│   └── 批处理脚本\
+│       └── convert.py
+└── B-02-视频处理\
+    └── VideoTool\
+        └── VideoTool.exe</code></pre>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>层级</th><th>是什么</th><th>注意</th></tr></thead>
+          <tbody>
+            <tr><td>工作区</td><td>扫描入口，例如 <code>D:\Tools</code></td><td>选到工具内部会导致识别不到东西</td></tr>
+            <tr><td>分类</td><td>侧栏的导航单位，可嵌套</td><td>嵌套层数不限，但越浅越容易找</td></tr>
+            <tr><td>工具</td><td>一个完整文件夹，含入口与依赖</td><td>不要拆散，脚本、配置、输出都放在里面</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>可以保存多个工作区，用「当前工作区」限定搜索范围，或切到「全部工作区」一起搜索——结果按同一套评分排序，不会因为来自不同工作区而割裂。</p>
+
+      <h2 id="naming">命名规范</h2>
+      <p>分类用 <code>A-01</code> 或 <code>A-01-名称</code> 命名：</p>
+      <ul>
+        <li><strong>字母 + 编号</strong>让排序稳定，不受中文拼音或修改时间影响；</li>
+        <li><strong>名称按自己的领域写</strong>，不必套用别人的分类体系；</li>
+        <li>符合规范的分类在侧栏以字母标识；启用「仅扫描规范命名目录」后，第一层只收录这种命名的目录。</li>
+      </ul>
+      <p>工具目录不需要改名——保持原始名称，搜索引擎会处理拼音、首字母与别名。</p>
+
+      <div class="grid cols-2">
+        <div class="card">
+          <h3 style="margin-top:0">推荐</h3>
+          <div class="code" style="margin-bottom:0">
+            <div class="code-head"><span class="lang">text</span><button class="copy" type="button">复制</button></div>
+            <pre><code>A-01-图像处理\
+B-02-视频处理\
+C-01-开发\
+D-01-写作\</code></pre>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0">不推荐</h3>
+          <div class="code" style="margin-bottom:0">
+            <div class="code-head"><span class="lang">text</span><button class="copy" type="button">复制</button></div>
+            <pre><code>新建文件夹\
+杂项\
+临时\
+2024备份\</code></pre>
+          </div>
+        </div>
+      </div>
+
+      <h2 id="rules">扫描规则</h2>
+      <p>目录<strong>直接包含</strong>下列任一内容，就会被识别为一条工具：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>类型</th><th>内容</th></tr></thead>
+          <tbody>
+            <tr><td>启动入口</td><td><code>.exe</code> <code>.bat</code> <code>.cmd</code> <code>.lnk</code> <code>.ps1</code> <code>.py</code> <code>.jar</code> <code>.js</code> <code>.mjs</code> <code>.cjs</code></td></tr>
+            <tr><td>工程标记</td><td><code>pyproject.toml</code> <code>requirements.txt</code> <code>package.json</code> <code>Cargo.toml</code> <code>go.mod</code> <code>.git</code> 等</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>合集判定</h3>
+      <p>
+        同一目录下若有多个各自带启动入口的工具子目录，还夹着零散可执行文件，外层会作为
+        <strong>可展开的合集分类</strong>处理，子工具仍可单独启动。
+        带工程标记的目录，以及「大量插件 JAR + <code>lib/</code>」的应用发行目录，仍保持完整、不被拆开。
+      </p>
+
+      <h3>会被跳过</h3>
+      <ul>
+        <li>点开头的项目、<code>SuperGUI</code>、<code>SuperBay</code>；</li>
+        <li><code>node_modules</code>、<code>__pycache__</code>、<code>venv</code>、<code>vendor</code>；</li>
+        <li>指向工作区外的目录链接；</li>
+        <li>README、笔记与常见元文件不会作为普通文件条目显示。</li>
+      </ul>
+      <p>根目录直属的工具和可启动文件会直接出现在结果里；新增或移动目录后自动更新，不需要手动设置扫描深度。</p>
+
+      <h2 id="sidebar">侧栏与精简选项</h2>
+      <p>「设置 → 工作区」里有三个开关，决定侧栏有多干净：</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>选项</th><th>作用</th></tr></thead>
+          <tbody>
+            <tr><td>仅扫描规范命名目录</td><td>第一层只收录 <code>A-01</code> 或 <code>A-01-名称</code> 形式的目录</td></tr>
+            <tr><td>隐藏扫描范围内没有可启动项的目录</td><td>空分类不再占位；包含可启动子目录的分类仍然显示</td></tr>
+            <tr><td>清理失效记录</td><td>删除改名或移动后遗留的固定、标签、启动方式记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>侧栏默认显示一级分类，有子目录的项目可以展开；也可以按 <kbd>←</kbd> <kbd>→</kbd> 直接收起或展开当前项。</p>
+
+      <h2 id="examples">规划示例</h2>
+      <h3>示例一：设计与素材</h3>
+      <div class="code">
+        <div class="code-head"><span class="lang">text</span><button class="copy" type="button">复制</button></div>
+        <pre><code>D:\DesignTools\                 <span class="c"># 工作区根目录</span>
+├── A-01-图像处理\
+│   ├── ImageTool\              <span class="c"># 示例工具，保留原有文件</span>
+│   │   └── ImageTool.exe
+│   └── 批处理脚本\
+│       └── convert.py
+├── B-02-视频处理\
+│   └── VideoTool\
+│       └── VideoTool.exe
+└── C-03-素材\
+    └── 配色参考\
+        └── palette.txt</code></pre>
+      </div>
+      <p><code>C-03-素材</code> 里没有启动入口，默认不会出现在结果里；需要时可以在设置中调整是否隐藏这类目录。</p>
+
+      <h3>示例二：小型单层目录</h3>
+      <div class="code">
+        <div class="code-head"><span class="lang">text</span><button class="copy" type="button">复制</button></div>
+        <pre><code>D:\Tools\
+├── A-01-常用\
+│   ├── 编辑器\
+│   └── 截图工具\
+├── B-02-脚本\
+│   └── 批量重命名\
+└── C-03-待整理\</code></pre>
+      </div>
+      <p>工具不多时不必强行分层，直接放一层分类即可；后续工具变多，再把分类拆成子目录，SuperBay 会自动跟随。</p>
+
+      <h2 id="rename">改名与移动</h2>
+      <ul>
+        <li><strong>笔记跟着目录走</strong>：笔记写在工具目录内（<code>NOTE.md</code> 或已有的 <code>00.txt</code>），目录改名或移动后仍然有效。</li>
+        <li><strong>元数据不跟随</strong>：固定、标签、别名、启动命令、运行环境和最近记录按完整路径保存，外部改名或移动后会失效。</li>
+        <li>旧记录可在「设置 → 工作区 → 维护 → 清理失效记录」删除，工具文件和笔记不受影响。</li>
+      </ul>
+      <div class="callout warn">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.8 20h18.4L12 4Z"/><path d="M12 10v4M12 17.2v.4"/></svg></span>
+        <p>目录只是<strong>临时</strong>不可用（例如移动硬盘没接入）时不要清理失效记录，否则重新插上后设置已经丢了。</p>
+      </div>
+
+      <h2 id="mistakes">常见错误</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>做法</th><th>后果</th><th>建议</th></tr></thead>
+          <tbody>
+            <tr><td>工作区选到某个工具内部</td><td>只扫描到一个工具</td><td>选到存放分类的上一层</td></tr>
+            <tr><td>脚本直接放在分类目录</td><td>分类被当成一个工具，脚本混在一起</td><td>为脚本建一个工具目录</td></tr>
+            <tr><td>把一个工具的文件拆到多个目录</td><td>启动入口与依赖分离，启动失败</td><td>一个工具一个完整文件夹</td></tr>
+            <tr><td>分类嵌套过深</td><td>侧栏需要反复展开</td><td>控制在两层以内</td></tr>
+            <tr><td>目录改名后期望元数据跟随</td><td>固定、标签、启动方式丢失</td><td>重新设置，或清理失效记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="ai-guide">给 AI 的规划流程</h2>
+      <p>这份指南同时写给帮用户做规划的 AI。原则只有一条：<strong>建议可以大胆，动手必须谨慎</strong>。</p>
+      <ol class="steps">
+        <li>
+          <strong>先问清需求</strong>
+          <p>工具的用途、现有目录、大致数量、常用工作流程、是否需要保留原位置、希望的分类层级。信息不足时先给可调整的初稿，不要停下来反复追问。</p>
+        </li>
+        <li>
+          <strong>按任务或领域分组</strong>
+          <p>分类少而清晰，优先用用户自己的说法命名。不要照搬安全工具分类，也不要凭空假定用户装了哪些工具。</p>
+        </li>
+        <li>
+          <strong>给出完整方案</strong>
+          <p>工作区根目录、树形结构、每个分类的用途、层级建议；明确区分「示例占位」与「已有文件」。</p>
+        </li>
+        <li>
+          <strong>落地前确认</strong>
+          <p>需要实际创建时，先核对路径和现有内容，只创建约定好的目录；移动已有工具前，说明路径、启动命令和配置可能需要检查。</p>
+        </li>
+        <li>
+          <strong>核对扫描结果</strong>
+          <p>工具项目应保持完整；启用「隐藏无启动项的目录」时，包含可启动子目录的分类仍会显示。</p>
+        </li>
+      </ol>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script src="assets/site.js"></script>
+</body>
+</html>

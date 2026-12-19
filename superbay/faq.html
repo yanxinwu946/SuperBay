@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>常见问题 · SuperBay 文档</title>
+<meta name="description" content="SuperBay 常见问题：扫描不到工具、合集判定、改名后元数据丢失、快捷键无效、托盘图标缺失、升级重建数据库。">
+<meta name="theme-color" content="#7b5cff">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="faq">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+      <nav class="crumbs"><a href="index.html">文档</a><span class="sep">/</span><span>参考</span><span class="sep">/</span><span>常见问题</span></nav>
+      <h1>常见问题</h1>
+      <p class="lead">按现象查比按功能查快。下面这些覆盖了绝大多数「它怎么不按我想的来」。</p>
+      <div class="page-meta">
+        <span class="tag brand">按现象排查</span>
+        <a class="tag src" href="https://github.com/yanxinwu946/SuperBay/issues" target="_blank" rel="noopener">还有问题？提 Issue ↗</a>
+      </div>
+
+      <h2>扫描与目录</h2>
+
+      <details class="acc" id="q-scan">
+        <summary>工具没有被扫描出来</summary>
+        <div class="acc-body">
+          <p>确认目录里有可识别的启动入口或工程标记，然后按 <kbd>F5</kbd> 重新扫描。</p>
+          <ul>
+            <li>启动入口：<code>.exe</code> <code>.bat</code> <code>.cmd</code> <code>.lnk</code> <code>.ps1</code> <code>.py</code> <code>.jar</code> <code>.js</code> <code>.mjs</code> <code>.cjs</code>；</li>
+            <li>工程标记：<code>pyproject.toml</code> <code>requirements.txt</code> <code>package.json</code> <code>Cargo.toml</code> <code>go.mod</code> <code>.git</code>。</li>
+          </ul>
+          <p>脚本请放在对应工具目录内，不要直接放在打算作为分类的目录里；工作区也要选到存放分类的那一层，而不是某个工具内部。</p>
+        </div>
+      </details>
+
+      <details class="acc" id="q-collection">
+        <summary>一个目录显示成了可展开的合集</summary>
+        <div class="acc-body">
+          <p>同一目录下有多个各自带启动入口的工具子目录时，SuperBay 会把外层当作合集分类处理，子工具仍可单独启动。</p>
+          <p>把某个工具单独移到一个完整文件夹即可恢复为独立条目。带工程标记的目录，以及「大量插件 JAR + <code>lib/</code>」的应用发行目录，不会被拆开。</p>
+        </div>
+      </details>
+
+      <details class="acc" id="q-rename">
+        <summary>目录改名后固定和标签不见了</summary>
+        <div class="acc-body">
+          <p>元数据按<strong>完整路径</strong>保存，改名或移动后不会自动跟随；笔记不受影响（它写在目录里，跟着走）。</p>
+          <p>重新固定一次，或到「设置 → 工作区 → 维护 → 清理失效记录」删掉旧记录。目录只是临时不可用（例如移动硬盘未接入）时不要清理。</p>
+        </div>
+      </details>
+
+      <h2>启动与权限</h2>
+
+      <details class="acc" id="q-launch">
+        <summary>工具点击后没有任何反应</summary>
+        <div class="acc-body">
+          <p>启动失败会用轻量通知显示原因前缀，并写入 <code>%LOCALAPPDATA%\SuperBay\logs\superbay.log</code>。按提示区分：</p>
+          <div class="table-wrap" style="margin-bottom:10px">
+            <table>
+              <thead><tr><th>提示</th><th>通常原因</th></tr></thead>
+              <tbody>
+                <tr><td>路径不存在或已被移动</td><td>条目指向的文件被删除或改名，<kbd>F5</kbd> 重扫后重新定位</td></tr>
+                <tr><td>权限不足，可能被安全软件拦截</td><td>需要管理员权限，或杀软拦了子进程；试 <kbd>Ctrl</kbd> <kbd>Enter</kbd></td></tr>
+                <tr><td>启动参数不正确</td><td>临时参数格式有误，检查引号与空格</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>脚本找不到解释器时，检查是否需要在「运行环境」里绑定 Scoop 版本，或在设置的「脚本执行方式」里换成 PowerShell / Windows 控制台。</p>
+        </div>
+      </details>
+
+      <details class="acc" id="q-admin">
+        <summary>每次启动都要 UAC 授权</summary>
+        <div class="acc-body">
+          <p>只有 <kbd>Ctrl</kbd> <kbd>Enter</kbd> 或启动方式里勾了「以管理员身份运行」才会提权。想避免每次弹窗：</p>
+          <ul>
+            <li>去掉启动方式里的管理员勾选；</li>
+            <li>或把工具装到用户目录（<code>%LOCALAPPDATA%</code>）而不是 <code>Program Files</code>。</li>
+          </ul>
+        </div>
+      </details>
+
+      <h2>快捷键与托盘</h2>
+
+      <details class="acc" id="q-hotkey">
+        <summary>快捷键没反应</summary>
+        <div class="acc-body">
+          <p>组合键可能被其他程序占用，或在设置中被停用。打开「设置 → 托盘 → 唤起快捷键」重新录制：点击当前快捷键后直接按下新组合，<kbd>Esc</kbd> 取消。</p>
+          <p>如果 SuperBay 已经退出，全局热键自然不会生效——它只在运行期间注册。</p>
+        </div>
+      </details>
+
+      <details class="acc" id="q-tray">
+        <summary>托盘图标没出现</summary>
+        <div class="acc-body">
+          <p>系统未能创建托盘图标时，托盘相关选项会显示为不可用。重启 SuperBay 或检查系统托盘设置后再试。</p>
+        </div>
+      </details>
+
+      <h2>数据与升级</h2>
+
+      <details class="acc" id="q-upgrade">
+        <summary>升级后固定和启动方式清空了</summary>
+        <div class="acc-body">
+          <p>数据库只维护一版结构（当前 <code>SCHEMA_VERSION = 2</code>）：版本不一致时整库重建，不迁移旧记录。</p>
+          <p>升级前先退出程序并复制 <code>%LOCALAPPDATA%\SuperBay\config\data.db</code>；需要回退时按 <a href="data.html#backup">恢复步骤</a> 放回。注意备份必须来自同一结构版本。</p>
+        </div>
+      </details>
+
+      <details class="acc" id="q-portable">
+        <summary>想做成绿色版，数据跟着程序走</summary>
+        <div class="acc-body">
+          <p>设置环境变量 <code>SUPERBAY_DATA_DIR</code> 指向目标目录即可。源码目录下的 <code>start.vbs</code> 在检测到已有 <code>config\</code> 时会自动这样做。</p>
+        </div>
+      </details>
+
+      <details class="acc" id="q-offline">
+        <summary>它会不会偷偷联网</summary>
+        <div class="acc-body">
+          <p>默认不联网。开启自动检查更新后，启动十分钟请求一次 <code>api.github.com</code>；只有你点「下载并安装」才会下载程序本体。Scoop 相关操作走你本机已有的 Scoop 配置，与 SuperBay 自身更新无关。</p>
+        </div>
+      </details>
+
+      <div class="callout">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.6"/></svg></span>
+        <p>没有找到答案？把版本号、系统版本和 <code>logs\superbay.log</code> 的相关片段一起提交到 <a href="https://github.com/yanxinwu946/SuperBay/issues" target="_blank" rel="noopener">GitHub Issues</a>，定位会快很多。</p>
+      </div>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script>
+  // 从搜索结果或外链跳到折叠项时自动展开
+  (function () {
+    function openHash() {
+      if (!location.hash) return;
+      var el = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+      if (el && el.tagName === "DETAILS") el.open = true;
+    }
+    window.addEventListener("hashchange", openHash);
+    openHash();
+  })();
+</script>
+<script src="assets/site.js"></script>
+</body>
+</html>

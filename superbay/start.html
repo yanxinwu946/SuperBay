@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>安装与上手 · SuperBay 文档</title>
+<meta name="description" content="SuperBay 的系统要求、三种安装方式、首次启动引导、界面速览与前三步。">
+<meta name="theme-color" content="#7b5cff">
+<link rel="icon" href="assets/img/logo.png">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="start">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="progress" id="progress"></div>
+<header id="topbar"></header>
+
+<div class="shell">
+  <aside id="sidebar"></aside>
+  <main class="main" id="main">
+    <div class="content">
+      <nav class="crumbs"><a href="index.html">文档</a><span class="sep">/</span><span>开始</span><span class="sep">/</span><span>安装与上手</span></nav>
+      <h1>安装与上手</h1>
+      <p class="lead">从下载到搜出第一个工具，大约五分钟。SuperBay 按用户安装、按需读取，不需要管理员权限，也不会改动你已有的目录结构。</p>
+      <div class="page-meta">
+        <span class="tag brand">5 分钟</span>
+        <span class="tag">Windows 10 / 11</span>
+        <a class="tag src" href="https://github.com/yanxinwu946/SuperBay/blob/main/docs/user-guide.md" target="_blank" rel="noopener">源文档 ↗</a>
+      </div>
+
+      <h2 id="requirements">系统要求</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>项目</th><th>要求</th></tr></thead>
+          <tbody>
+            <tr><td>操作系统</td><td>Windows 10 / 11（x64）</td></tr>
+            <tr><td>安装权限</td><td>按当前用户安装，<strong>不需要管理员权限</strong>；只有使用「以管理员身份启动」时才触发提权</td></tr>
+            <tr><td>磁盘占用</td><td>程序本体约 14 MB；设置、数据库与更新缓存在 <code>%LOCALAPPDATA%\SuperBay</code></td></tr>
+            <tr><td>网络</td><td>可选。默认不联网，只有开启自动检查更新时才会请求 <code>api.github.com</code></td></tr>
+            <tr><td>运行时</td><td>无需额外安装运行时；Scoop 相关功能沿用你本机已有的 Scoop 安装</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="install">安装方式</h2>
+      <p>三种方式装出来的程序完全一致，区别只在「怎么放」和「怎么升级」。</p>
+
+      <div class="tabs">
+        <div class="tablist" role="tablist" aria-label="安装方式">
+          <button role="tab" aria-selected="true">安装包</button>
+          <button role="tab" aria-selected="false">单文件便携版</button>
+          <button role="tab" aria-selected="false">从源码构建</button>
+        </div>
+
+        <div class="tabpanel">
+          <p>适合长期使用。运行 <code>SuperBay-&lt;版本&gt;-setup.exe</code>，按向导安装即可。</p>
+          <ul>
+            <li>安装到 <code>%LOCALAPPDATA%\Programs\SuperBay</code>，不需要管理员权限；</li>
+            <li>创建开始菜单快捷方式，桌面快捷方式可选；</li>
+            <li>卸载时会询问是否同时删除本地数据，默认保留；删除范围只有 <code>%LOCALAPPDATA%\SuperBay</code>，不触碰工作区。</li>
+          </ul>
+          <div class="callout ok">
+            <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 12.5 5 5 10-11"/></svg></span>
+            <p><span class="t">安装包不写启动项</span>开机自启只由程序内设置控制（写 <code>HKCU\...\Run</code>），安装过程不会偷偷加一条。</p>
+          </div>
+        </div>
+
+        <div class="tabpanel" hidden>
+          <p>适合放在 U 盘、同步盘，或者想完全掌控位置的场景。下载 <code>superbay.exe</code> 放到任意目录，双击运行即可。</p>
+          <ul>
+            <li>配置与数据仍然保存在 <code>%LOCALAPPDATA%\SuperBay</code>，不会在 exe 旁边生成文件；</li>
+            <li>升级就是替换这一个文件；旧版本会保留为 <code>superbay.exe.old</code>，随时可以回滚；</li>
+            <li>想让数据跟着程序走，可以设置环境变量 <code>SUPERBAY_DATA_DIR</code>，指向目标目录。</li>
+          </ul>
+        </div>
+
+        <div class="tabpanel" hidden>
+          <p>需要 Rust MSVC 工具链和 Visual Studio C++ Build Tools。</p>
+          <div class="code">
+            <div class="code-head"><span class="lang">powershell</span><button class="copy" type="button">复制</button></div>
+            <pre><code>cargo build --release --locked
+.\target\release\superbay.exe</code></pre>
+          </div>
+          <p>在源码目录直接双击 <code>start.vbs</code> 也能启动已构建的程序；目录里已有 <code>config\</code> 时，它会自动把数据目录指到源码目录内，便于调试。</p>
+        </div>
+      </div>
+
+      <h3>校验下载</h3>
+      <p>每个 Release 都附带 <code>SHA256SUMS.txt</code>，里面是每个文件的 SHA-256。下载后比对一次，确认文件完整：</p>
+      <div class="code">
+        <div class="code-head"><span class="lang">powershell</span><button class="copy" type="button">复制</button></div>
+        <pre><code><span class="c"># 计算文件哈希，与 SHA256SUMS.txt 中的值比对</span>
+Get-FileHash .\superbay.exe -Algorithm SHA256
+
+<span class="c"># 一次性校验整个目录（需要清单与文件在同一层）</span>
+Get-Content .\SHA256SUMS.txt | ForEach-Object {
+  $hash, $file = $_ -split <span class="p">'\s+\*?'</span>
+  $actual = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+  <span class="p">"{0}  {1}"</span> -f ($(if ($actual -eq $hash) { <span class="p">'OK  '</span> } else { <span class="p">'FAIL'</span> }), $file)
+}</code></pre>
+      </div>
+
+      <h2 id="first-run">首次启动</h2>
+      <p>
+        第一次打开 SuperBay 会先看到引导页：它把「工作区 → 分类 → 工具」这套结构讲一遍，
+        并给出一份可以直接照做的目录示例。点「选择工作区目录」，指向存放分类的那一层即可开始扫描。
+      </p>
+      <ul>
+        <li>已有目录<strong>直接使用</strong>，SuperBay 只读取，不移动、不改名任何文件；</li>
+        <li>引导页关掉后不会消失，可以在「设置 → 工作区 → 目录规范」重新打开；</li>
+        <li>扫描结果会写入本地缓存，下次启动直接复用，不再每次全量扫盘。</li>
+      </ul>
+
+      <h2 id="ui-tour">界面速览</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>区域</th><th>放什么</th><th>常用操作</th></tr></thead>
+          <tbody>
+            <tr><td>顶栏</td><td>搜索框、工作区切换、环境管理、设置</td><td><kbd>Ctrl</kbd> <kbd>K</kbd> 聚焦搜索，<kbd>Ctrl</kbd> <kbd>,</kbd> 打开设置</td></tr>
+            <tr><td>左侧栏</td><td>分类、固定、最近使用</td><td>方向键移动，<kbd>←</kbd> <kbd>→</kbd> 展开收起</td></tr>
+            <tr><td>中间列表</td><td>扫描到的工具条目</td><td>列表 / 网格切换，<kbd>Space</kbd> 看信息卡</td></tr>
+            <tr><td>右侧详情</td><td>启动方式卡片与笔记</td><td><kbd>Enter</kbd> 启动，<kbd>F2</kbd> 写笔记</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>详情面板可以用 <kbd>Ctrl</kbd> <kbd>B</kbd> 收起，把窗口让给列表；下次打开仍保持你的选择。</p>
+
+      <h2 id="three-steps">前三步</h2>
+      <ol class="steps">
+        <li>
+          <strong>选工作区</strong>
+          <p>左侧目录菜单 →「添加工作区」→ 选择目录。工作区是<strong>存放分类</strong>的那一层，例如 <code>D:\Tools</code>，不要选到某个工具内部。</p>
+        </li>
+        <li>
+          <strong>确认扫描结果</strong>
+          <p>列表里应该出现你的程序与脚本。没有出现的，检查目录里是否有启动入口或工程标记，然后按 <kbd>F5</kbd> 重新扫描。</p>
+        </li>
+        <li>
+          <strong>搜索并启动第一个工具</strong>
+          <p>按 <kbd>Ctrl</kbd> <kbd>K</kbd>，输入名称、拼音或标签的任意片段，方向键选中，<kbd>Enter</kbd> 启动。</p>
+        </li>
+      </ol>
+
+      <div class="callout">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.6v.6"/></svg></span>
+        <p><span class="t">多数「扫描不出来」都是目录层级问题</span>脚本直接放在分类目录里，会让整个分类变成一条工具；为脚本单独建一个工具目录即可。见 <a href="workspace.html#mistakes">常见错误</a>。</p>
+      </div>
+
+      <h2 id="update">更新</h2>
+      <p>
+        程序启动十分钟后会自动检查一次新版本；也可以在「设置 → 关于」里手动检查、下载并安装。
+        更新只替换程序本体，配置、数据库和工具目录不受影响。
+      </p>
+      <ul>
+        <li>下载完成后先校验 SHA-256，校验不通过直接拒绝安装，不会进入替换；</li>
+        <li>替换在当前进程退出后进行：等待旧进程退出 → 备份 <code>superbay.exe.old</code> → 覆盖 → 失败则回滚并重启旧版本；</li>
+        <li>更新过程不注册计划任务，也不留常驻脚本；</li>
+        <li>不想被提醒时，在「关于」页关闭自动检查即可。</li>
+      </ul>
+      <div class="callout warn">
+        <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.8 20h18.4L12 4Z"/><path d="M12 10v4M12 17.2v.4"/></svg></span>
+        <p><span class="t">升级会重建数据库</span>当前只维护一版结构：跨版本升级时整库重建，不迁移固定、标签与启动方式。升级前先退出程序并复制 <code>config\data.db</code>，步骤见 <a href="data.html#backup">备份与恢复</a>。</p>
+      </div>
+
+      <h2 id="migrate">迁移与卸载</h2>
+      <h3>换一台电脑</h3>
+      <ol>
+        <li>完全退出 SuperBay（托盘图标也要退出）；</li>
+        <li>复制 <code>%LOCALAPPDATA%\SuperBay\config\</code> 下的 <code>config.yaml</code> 与 <code>data.db</code>；</li>
+        <li>把工具目录单独迁移到新电脑（保持相对结构即可）；</li>
+        <li>在新电脑装好程序，把两个文件放回同位置再启动。</li>
+      </ol>
+      <p>绑定过 Scoop 运行环境的工具，需要在新电脑重新安装对应版本，环境变量与命令才会一致。</p>
+
+      <h3>卸载</h3>
+      <p>安装包卸载时会询问「是否同时删除本地数据」，默认<strong>保留</strong>。删除范围仅 <code>%LOCALAPPDATA%\SuperBay</code>，工作区里的工具与笔记不会被碰。</p>
+
+      <nav class="pager" id="pager" aria-label="翻页"></nav>
+    </div>
+    <aside class="toc" id="toc"></aside>
+  </main>
+</div>
+
+<footer id="footer"></footer>
+<script src="assets/site.js"></script>
+</body>
+</html>
